@@ -1,0 +1,134 @@
+# Build, push and deploy one environment with keyless GCP auth (Workload
+# Identity Federation, set up by deploy/terraform/bootstrap).
+#
+#   push to main       -> staging
+#   manual dispatch    -> staging or production (pick a commit that passed staging)
+#
+# Configure a GitHub environment per target ("staging", "production") with
+# these variables (values are bootstrap outputs) and, for production,
+# required reviewers:
+#   GCP_WIF_PROVIDER       github_workload_identity_provider
+#   GCP_BUILD_SA           github_build_service_account
+#   GCP_DEPLOYER_SA        github_deployer_service_account
+#   GCP_IMAGE_REPO         image_repository
+#   VOWRA_TFVARS           contents of envs/<env>.tfvars with your real values
+#   VOWRA_BACKEND_HCL      contents of envs/<env>.backend.hcl with your state bucket
+# Until GCP_WIF_PROVIDER is set, both jobs are skipped.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to deploy
+        type: choice
+        options: [staging, production]
+        default: staging
+
+permissions:
+  contents: read
+  id-token: write # OIDC token for Workload Identity Federation
+
+concurrency:
+  # Never run two applies against the same environment at once.
+  group: deploy-${{ inputs.environment || 'staging' }}
+  cancel-in-progress: false
+
+env:
+  TARGET: ${{ inputs.environment || 'staging' }}
+
+jobs:
+  build:
+    if: vars.GCP_WIF_PROVIDER != ''
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment || 'staging' }}
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_BUILD_SA }}
+          token_format: access_token
+
+      - id: registry
+        run: echo "host=${GCP_IMAGE_REPO%%/*}" >> "$GITHUB_OUTPUT"
+        env:
+          GCP_IMAGE_REPO: ${{ vars.GCP_IMAGE_REPO }}
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ steps.registry.outputs.host }}
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ vars.GCP_IMAGE_REPO }}/vowra:${{ github.sha }}
+          provenance: true
+          sbom: true
+
+      - id: image
+        run: echo "image=${{ vars.GCP_IMAGE_REPO }}/vowra@${{ steps.push.outputs.digest }}" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: ${{ inputs.environment || 'staging' }}
+      url: ${{ steps.out.outputs.url }}
+    defaults:
+      run:
+        working-directory: deploy/terraform/live
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.15"
+          terraform_wrapper: false
+
+      - name: Write this environment's real values (kept out of the repository)
+        run: |
+          printf '%s\n' "$VOWRA_TFVARS" > "envs/${TARGET}.local.tfvars"
+          printf '%s\n' "$VOWRA_BACKEND_HCL" > "envs/${TARGET}.local.backend.hcl"
+        env:
+          VOWRA_TFVARS: ${{ vars.VOWRA_TFVARS }}
+          VOWRA_BACKEND_HCL: ${{ vars.VOWRA_BACKEND_HCL }}
+
+      - run: terraform init -input=false -backend-config="envs/${TARGET}.local.backend.hcl"
+
+      - run: terraform plan -input=false -var-file="envs/${TARGET}.local.tfvars" -var "vowra_image=${VOWRA_IMAGE}" -out=tfplan
+        env:
+          VOWRA_IMAGE: ${{ needs.build.outputs.image }}
+
+      - run: terraform apply -input=false tfplan
+
+      - id: out
+        run: echo "url=$(terraform output -raw url)" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the new VM to serve
+        run: |
+          url="$(terraform output -raw url)/healthz"
+          for _ in $(seq 1 60); do
+            if curl -fsS --max-time 5 "$url"; then echo; exit 0; fi
+            sleep 10
+          done
+          echo "$url did not become healthy" >&2
+          exit 1

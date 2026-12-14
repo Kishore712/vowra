@@ -1,0 +1,61 @@
+# Production-shaped stack: Vowra behind Caddy (TLS), state on a named volume.
+# Locally:   VOWRA_DOMAIN=localhost docker compose -f deploy/compose/docker-compose.yml up --build
+# On a VM the same containers are started by systemd (see deploy/terraform).
+name: vowra
+
+services:
+  vowra:
+    image: ${VOWRA_IMAGE:-vowra:dev}
+    build:
+      context: ../..
+    restart: unless-stopped
+    environment:
+      VOWRA_ALLOWED_HOSTS: "${VOWRA_DOMAIN:?set VOWRA_DOMAIN},127.0.0.1:*"
+      VOWRA_MAINTENANCE_SECONDS: "30"
+    volumes:
+      - vowra-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    expose: ["8787"]
+    networks: [internal]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on:
+      vowra:
+        condition: service_healthy
+    environment:
+      VOWRA_DOMAIN: ${VOWRA_DOMAIN:?set VOWRA_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ../caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    networks: [internal, public]
+
+volumes:
+  vowra-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  # Vowra has no route to the outside world; only Caddy is published.
+  internal:
+    internal: true
+  public: {}

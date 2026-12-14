@@ -1,0 +1,49 @@
+# Every push and pull request: the application, the image and the
+# infrastructure code are checked with the same `make` targets used locally.
+# No cloud credentials are needed (Terraform runs against mocked providers).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: make venv
+      - run: make lint
+      - run: make test
+
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: make image
+      - run: make image-scan
+
+  infrastructure:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.15"
+          terraform_wrapper: false
+      - run: make tf-check
+      - run: make tf-test
+      - run: make tf-lint
+      - run: make iac-scan

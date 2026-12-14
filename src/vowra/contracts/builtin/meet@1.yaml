@@ -1,0 +1,58 @@
+# meet@1: find a time and agree a meeting.
+contract: meet@1
+description: Find a mutually free time and agree a meeting format, then create the event.
+
+data_classes:
+  availability:
+    measure: atoms          # counts 30-minute calendar cells the counterparty can determine
+    grid_minutes: 30
+    source: freebusy
+  meeting_format:
+    measure: bits           # min-entropy, upper-bounded by log2 |Range|
+
+ops:
+  ask_availability:
+    primitive: ask
+    data_class: availability
+    description: Ask for up to 3 free slots in the next few days.
+    params:
+      window_days: { type: integer, min: 1, max: 7 }
+      duration_minutes: { type: enum, values: [30, 60] }
+    returns:
+      slots: { type: slot_list, max_items: 3 }
+    fulfil: [source]        # never answered by an agent
+    projection: free_slots
+
+  ask_meeting_format:
+    primitive: ask
+    data_class: meeting_format
+    description: Ask whether the contact prefers to meet in person or by video.
+    returns:
+      format: { type: enum, values: [in_person, video, either] }
+    fulfil: [agent, human]
+    agent_auto_release_max_bits: 2
+
+  propose_meeting:
+    primitive: propose
+    description: Propose a meeting at a slot the contact released to you.
+    params:
+      slot_ref: { type: release_ref, from_op: ask_availability }
+      format: { type: enum, values: [in_person, video, either] }
+    confirm: [requester, responder]
+    consent_ttl_hours: 24
+
+  create_calendar_event:
+    primitive: act
+    description: Create the confirmed meeting on each participant's own calendar.
+    requires_confirmed: propose_meeting
+    executor: calendar_write
+    trigger: on_confirmed
+
+norms:
+  - { effect: allow, data_class: availability, to: contact, when: relationship_active }
+  - { effect: allow, data_class: meeting_format, to: contact, when: relationship_active }
+  - { effect: deny, data_class: location, to: anyone }
+
+retention:
+  releases_days: 30
+  decisions_days: 365

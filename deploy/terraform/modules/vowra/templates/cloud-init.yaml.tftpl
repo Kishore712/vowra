@@ -1,0 +1,116 @@
+#cloud-config
+# Container-Optimized OS. /etc is volatile on COS and this file is applied on
+# every boot, so the units below are rewritten and restarted each time.
+# State lives only on the attached data disk, mounted at /mnt/disks/vowra.
+
+write_files:
+  - path: /etc/vowra/Caddyfile
+    permissions: "0444"
+    owner: root
+    encoding: b64
+    content: ${caddyfile_b64}
+
+  - path: /etc/systemd/system/vowra-disk.service
+    permissions: "0644"
+    owner: root
+    content: |
+      [Unit]
+      Description=Format (first boot only) and mount the Vowra data disk
+      Before=vowra.service caddy.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/bin/bash -euo pipefail -c '\
+        dev=/dev/disk/by-id/google-${data_device}; \
+        for i in $(seq 1 60); do test -e "$dev" && break; sleep 1; done; \
+        test -e "$dev"; \
+        if ! blkid "$dev" >/dev/null; then mkfs.ext4 -m 0 -E lazy_itable_init=0,lazy_journal_init=0,discard "$dev"; fi; \
+        mkdir -p /mnt/disks/vowra; \
+        mountpoint -q /mnt/disks/vowra || mount -o discard,defaults,nosuid,nodev,noexec "$dev" /mnt/disks/vowra; \
+        mkdir -p /mnt/disks/vowra/vowra /mnt/disks/vowra/caddy/data /mnt/disks/vowra/caddy/config; \
+        chown 10001:10001 /mnt/disks/vowra/vowra; \
+        chmod 0700 /mnt/disks/vowra/vowra'
+
+  - path: /etc/systemd/system/vowra-host-firewall.service
+    permissions: "0644"
+    owner: root
+    content: |
+      [Unit]
+      Description=Open HTTP/HTTPS in the COS host firewall
+      Before=caddy.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/sbin/iptables -w -A INPUT -p tcp -m multiport --dports 80,443 -j ACCEPT
+      ExecStart=/sbin/iptables -w -A INPUT -p udp --dport 443 -j ACCEPT
+
+  - path: /etc/systemd/system/vowra.service
+    permissions: "0644"
+    owner: root
+    content: |
+      [Unit]
+      Description=Vowra service container
+      Requires=docker.service vowra-disk.service
+      After=docker.service vowra-disk.service network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Environment=HOME=/var/lib/vowra-docker
+      ExecStartPre=/bin/mkdir -p /var/lib/vowra-docker
+      ExecStartPre=/usr/bin/docker-credential-gcr configure-docker --registries=${registry_host}
+      ExecStartPre=-/usr/bin/docker network create --internal vowra-internal
+      ExecStartPre=-/usr/bin/docker rm -f vowra
+      ExecStartPre=/usr/bin/docker pull ${vowra_image}
+      ExecStart=/usr/bin/docker run --rm --name vowra \
+        --network vowra-internal \
+        --read-only --tmpfs /tmp:size=16m \
+        --cap-drop ALL --security-opt no-new-privileges:true \
+        --pids-limit 256 --memory 512m \
+        --log-driver json-file --log-opt max-size=10m --log-opt max-file=5 \
+        -v /mnt/disks/vowra/vowra:/data \
+        -e VOWRA_ALLOWED_HOSTS=${domain},127.0.0.1:* \
+        -e VOWRA_MAINTENANCE_SECONDS=${maintenance_seconds} \
+        ${vowra_image}
+      ExecStop=/usr/bin/docker stop -t 20 vowra
+      Restart=always
+      RestartSec=5
+
+  - path: /etc/systemd/system/caddy.service
+    permissions: "0644"
+    owner: root
+    content: |
+      [Unit]
+      Description=Caddy TLS proxy for Vowra
+      Requires=docker.service vowra-disk.service vowra-host-firewall.service
+      After=docker.service vowra-disk.service vowra-host-firewall.service vowra.service
+
+      [Service]
+      Environment=HOME=/var/lib/vowra-docker
+      ExecStartPre=-/usr/bin/docker rm -f caddy
+      ExecStartPre=-/usr/bin/docker network create vowra-public
+      ExecStartPre=-/usr/bin/docker network create --internal vowra-internal
+      ExecStartPre=/usr/bin/docker pull ${caddy_image}
+      ExecStartPre=/usr/bin/docker create --name caddy \
+        --network vowra-public \
+        -p 80:80 -p 443:443 -p 443:443/udp \
+        --read-only --tmpfs /tmp:size=16m \
+        --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true \
+        --pids-limit 256 --memory 256m \
+        --log-driver json-file --log-opt max-size=10m --log-opt max-file=5 \
+        -e VOWRA_DOMAIN=${domain} \
+        -v /etc/vowra/Caddyfile:/etc/caddy/Caddyfile:ro \
+        -v /mnt/disks/vowra/caddy/data:/data \
+        -v /mnt/disks/vowra/caddy/config:/config \
+        ${caddy_image}
+      ExecStartPre=/usr/bin/docker network connect vowra-internal caddy
+      ExecStart=/usr/bin/docker start -a caddy
+      ExecStop=/usr/bin/docker stop -t 20 caddy
+      Restart=always
+      RestartSec=5
+
+runcmd:
+  - systemctl daemon-reload
+  - systemctl start vowra-disk.service vowra-host-firewall.service
+  - systemctl start vowra.service caddy.service

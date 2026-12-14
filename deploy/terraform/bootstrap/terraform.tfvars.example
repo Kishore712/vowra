@@ -1,0 +1,7 @@
+project_id  = "my-vowra-staging"
+region      = "europe-west2"
+environment = "staging"
+
+# Optional: keyless deploys from GitHub Actions.
+# github_repository = "my-org/vowra"
+# github_deploy_ref = "refs/heads/main"

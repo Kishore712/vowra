@@ -1,0 +1,37 @@
+# TLS-terminating reverse proxy in front of Vowra.
+# VOWRA_DOMAIN: the public name (Let's Encrypt certificate), or "localhost"
+# (Caddy's internal CA) for local runs.
+{
+	admin off
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$VOWRA_DOMAIN} {
+	encode zstd gzip
+
+	# Vowra itself caps bodies at 64 KiB; refuse anything far larger here.
+	request_body {
+		max_size 128KB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy vowra:8787 {
+		# Keep the client's Host: Vowra checks it against VOWRA_ALLOWED_HOSTS.
+		# No active health check: it would send Host "vowra:8787", which Vowra
+		# refuses. The container's own HEALTHCHECK covers liveness.
+		header_up Host {host}
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}
