@@ -20,14 +20,16 @@ locals {
   network_tag   = local.name
   data_device   = "vowra-data"
 
+  relay_domain = coalesce(var.relay_domain, "relay.${var.domain}")
   cloud_init = templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {
-    domain              = var.domain
-    vowra_image         = var.vowra_image
-    caddy_image         = var.caddy_image
-    registry_host       = local.registry_host
-    data_device         = local.data_device
-    maintenance_seconds = var.maintenance_interval_seconds
-    caddyfile_b64       = base64encode(file("${path.module}/../../../caddy/Caddyfile"))
+    domain        = var.domain
+    relay_domain  = local.relay_domain
+    signup        = var.signup
+    vowra_image   = var.vowra_image
+    caddy_image   = var.caddy_image
+    registry_host = local.registry_host
+    data_device   = local.data_device
+    caddyfile_b64 = base64encode(file("${path.module}/../../../caddy/Caddyfile"))
   })
 }
 

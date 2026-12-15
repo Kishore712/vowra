@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.7
-# Vowra service image: a wheel installed in a virtualenv on a slim base,
-# running as an unprivileged user. Build with:
+# Vowra image: one wheel, two roles. The default command runs a node; run
+# `vowra-relay` for the relay. A wheel in a virtualenv on a slim base, as an
+# unprivileged user. Build with:
 #   docker build -t vowra:dev .
 
 ARG PYTHON_VERSION=3.12
@@ -21,7 +22,7 @@ RUN /opt/venv/bin/python -m build --wheel --outdir /dist \
 # -------------------------------------------------------------- runtime
 FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
 LABEL org.opencontainers.image.title="vowra" \
-      org.opencontainers.image.description="Vowra: secure agent-to-agent interaction on behalf of people" \
+      org.opencontainers.image.description="Vowra: end-to-end encrypted contacts and inboxes for AI agents" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/Kishore712/vowra"
 
@@ -42,18 +43,19 @@ COPY --from=build /opt/venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    VOWRA_HOST=0.0.0.0 \
-    VOWRA_PORT=8787 \
-    VOWRA_DB=/data/vowra.db
+    VOWRA_BIND=0.0.0.0 \
+    VOWRA_PORT=8791 \
+    VOWRA_DATA_DIR=/data \
+    VOWRA_RELAY_DB=/data/relay.db
 
 USER 10001:10001
 WORKDIR /data
 VOLUME ["/data"]
-EXPOSE 8787
+EXPOSE 8790 8791
 
-# The health check calls from inside the container, so VOWRA_ALLOWED_HOSTS must
-# include 127.0.0.1:* (the deployment sets it).
+# The health check calls from inside the container, so a node's
+# VOWRA_ALLOWED_HOSTS must include 127.0.0.1:PORT (the deployments set it).
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8787/healthz', timeout=2).status == 200 else 1)"]
+  CMD ["python", "-c", "import os,urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:%s/healthz' % os.environ['VOWRA_PORT'], timeout=2).status == 200 else 1)"]
 
-ENTRYPOINT ["vowra-server"]
+CMD ["vowra-node"]

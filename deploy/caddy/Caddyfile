@@ -1,6 +1,6 @@
-# TLS-terminating reverse proxy in front of Vowra.
-# VOWRA_DOMAIN: the public name (Let's Encrypt certificate), or "localhost"
-# (Caddy's internal CA) for local runs.
+# TLS-terminating reverse proxy for a Vowra relay and node on one host.
+# VOWRA_DOMAIN: the node's public name; VOWRA_RELAY_DOMAIN: the relay's.
+# Let's Encrypt certificates, or Caddy's internal CA for "localhost" names.
 {
 	admin off
 	servers {
@@ -8,30 +8,38 @@
 	}
 }
 
-{$VOWRA_DOMAIN} {
+(common) {
 	encode zstd gzip
-
-	# Vowra itself caps bodies at 64 KiB; refuse anything far larger here.
-	request_body {
-		max_size 128KB
-	}
-
 	header {
 		Strict-Transport-Security "max-age=63072000; includeSubDomains"
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
 		-Server
 	}
-
-	reverse_proxy vowra:8787 {
-		# Keep the client's Host: Vowra checks it against VOWRA_ALLOWED_HOSTS.
-		# No active health check: it would send Host "vowra:8787", which Vowra
-		# refuses. The container's own HEALTHCHECK covers liveness.
-		header_up Host {host}
-	}
-
 	log {
 		output stdout
 		format json
+	}
+}
+
+{$VOWRA_DOMAIN} {
+	import common
+	request_body {
+		max_size 1MB
+	}
+	# Keep the client's Host: the node checks it against VOWRA_ALLOWED_HOSTS.
+	reverse_proxy vowra-node:8791 {
+		header_up Host {host}
+	}
+}
+
+{$VOWRA_RELAY_DOMAIN} {
+	import common
+	# Deposits are at most 300 KiB of ciphertext.
+	request_body {
+		max_size 512KB
+	}
+	reverse_proxy vowra-relay:8790 {
+		header_up Host {host}
 	}
 }

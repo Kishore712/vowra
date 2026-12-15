@@ -8,8 +8,13 @@ output "url" {
   value       = "https://${var.domain}"
 }
 
+output "relay_url" {
+  description = "The relay's public URL."
+  value       = "https://${local.relay_domain}"
+}
+
 output "mcp_url" {
-  description = "MCP endpoint for assistants (Authorization: Bearer <connection token>)."
+  description = "MCP endpoint for assistants (OAuth sign-in, or Authorization: Bearer <agent token>)."
   value       = "https://${var.domain}/mcp"
 }
 

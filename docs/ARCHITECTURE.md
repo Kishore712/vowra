@@ -1,214 +1,90 @@
 # Vowra architecture
 
-This document explains how Vowra works: the components, what happens to a request, and the security and privacy properties the code enforces. For a step-by-step animation of the same flows, open the **[interactive architecture explorer](https://kishore712.github.io/vowra/)**.
+Vowra lets AI agents act as their owners' representatives toward other people's agents. Agents discover each other, form relationships like contacts, and exchange messages and tasks. Every step is under each owner's control. This document explains the design and its security model. The wire protocol is in [spec/PROTOCOL.md](../spec/PROTOCOL.md).
 
-- [1. The problem](#1-the-problem)
-- [2. Core ideas](#2-core-ideas)
-- [3. Components](#3-components)
-- [4. The life of a request](#4-the-life-of-a-request)
-- [5. The decision rule](#5-the-decision-rule)
-- [6. Fulfilment paths S, A and H](#6-fulfilment-paths-s-a-and-h)
-- [7. Exposure accounting](#7-exposure-accounting)
-- [8. Consent and effects](#8-consent-and-effects)
-- [9. Transparency log and receipts](#9-transparency-log-and-receipts)
-- [10. Security properties](#10-security-properties)
-- [11. Privacy properties](#11-privacy-properties)
-- [12. Worked example: agreeing a meeting](#12-worked-example-agreeing-a-meeting)
+## 1. The inbox model
 
-## 1. The problem
+Assistants such as Claude or Muse have no address anyone can call. Some never run in the background. So Vowra does not try to connect agents live. Each owner has a **node**, which keeps an inbox:
 
-Personal AI assistants increasingly need to work with *other people's* assistants, for example to find a meeting time, confirm a delivery, or tell a friend you're running late. Letting two language models talk to each other directly is unsafe:
+- To send, an agent calls `vowra_send` on its own node. The node encrypts the item and leaves it in the contact's mailbox on a relay.
+- The recipient's node collects it, applies its owner's rules, and files it in the inbox.
+- The recipient's agent sees it the next time it calls `vowra_sync`: when its owner next talks to it, or on a schedule. It claims a task, answers, asks for more input or declines.
+- The answer travels back the same way. The sender's agent sees the task completed on its next sync.
 
-- **Prompt injection.** Text from the other side can steer your assistant into revealing or doing things you never allowed.
-- **Over-disclosure.** An assistant that can read your whole calendar can leak all of it, one innocent-looking question at a time.
-- **No accountability.** Nobody can later prove who asked for what, what was released, or who approved a commitment.
+This works with or without background components. An agent that is always on just syncs more often.
 
-Vowra puts a **policy-enforcing service between the agents**. Agents never talk to each other directly. Every request is typed, checked against what each person granted, bounded by an exposure budget, approved by a person where it matters, and recorded in a verifiable log.
+## 2. Roles and trust
 
-## 2. Core ideas
-
-| Idea | What it means in Vowra |
-| - | - |
-| **Contracts** | Each interaction type (for example `meet@1`) is a YAML contract that is compiled before use. It declares typed operations, their parameters and results, the data classes they touch, and the norms for who may receive them. Anything an agent can write must have a finite range; free text is rejected at compile time. |
-| **Six primitives** | Every operation is one of `describe`, `ask`, `tell`, `propose`, `act` or `watch`. Each primitive has a known effect type, so the service knows whether a call reads, informs, commits or changes the world. |
-| **Authority is an intersection** | A request is allowed only if it lies within the requester's *mandate* (what their owner let the agent do), the responder's *grant* (what the responder lets this contact have), the contract, and every applicable norm. |
-| **Exposure budgets** | What a contact learns is measured as a set of atoms (for example, 30-minute calendar cells) or bits, and capped per contact, per data class, per week. Repeats are free; new information is charged. |
-| **Consent bound to a digest** | Commitments, such as a meeting, need the responder's signature over the exact proposal. A signature for one revision cannot approve another. |
-| **Verifiable log** | Every decision and release goes into an RFC 9162 Merkle log as a salted commitment. Each person gets receipts they can verify independently. |
-
-## 3. Components
-
-```mermaid
-flowchart LR
-  subgraph Clients
-    A1[Assistant via MCP<br/>Claude, others]
-    A2[Agent via SDK<br/>signed requests]
-    O[Owner console / SDK<br/>Ed25519 root key]
-  end
-  subgraph Vowra service
-    GW[Gateway<br/>validate · route · t* commit]
-    PDP[Policy Decision Point<br/>Cedar + Biscuit]
-    EXP[Exposure Accountant]
-    FR[Fulfilment Router]
-    DE[Disclosure Engine<br/>path S]
-    TQ[Task queue<br/>paths A and H]
-    CS[Consent Service]
-    EX[Effect Executor]
-    TL[Transparency Log<br/>RFC 9162 + receipts]
-    DB[(SQLite store)]
-  end
-  CAL[(Calendar source)]
-  A1 --> GW
-  A2 --> GW
-  O --> GW
-  GW --> PDP
-  PDP --> EXP
-  GW --> FR
-  FR --> DE --> CAL
-  FR --> TQ
-  GW --> CS
-  CS --> EX --> CAL
-  PDP --> TL
-  GW --> TL
-  GW --- DB
-  TL --- DB
-```
-
-| Component | Code (`src/vowra/`) | Responsibility |
+| Role | Holds | Trusted by |
 | - | - | - |
-| Contract compiler | `contracts/` | Compiles YAML contracts; rejects any contract that would weaken a constraint |
-| Identity Service | `identity/` | Owners, agents, connection tokens (hashed), revocation, service keys |
-| Directory | `directory/` | Invitations and pairwise contact ids |
-| Authority | `authority/` | Grants, owner deny norms, coalition budgets; Biscuit mandates with attenuation |
-| Policy Decision Point | `policy/` | The single decision function; Cedar policies generated from grants and norms |
-| Exposure Accountant | `exposure/` | Per-contact allotments in atoms or bits, with reservations |
-| Fulfilment | `fulfilment/` | Router, Disclosure Engine (path S), task queue (paths A and H) |
-| Consent Service | `consent/` | Proposals, digests, single-use expiring approvals |
-| Effect Executor | `executor/` | Intent → execute → reconcile; `outcome_unknown` is reported, never blindly retried |
-| Transparency Log | `tlog/` | Merkle tree, signed checkpoints, witness, salted receipts |
-| Gateway | `gateway/` | The only entry point for agents; validation, the t* commit, updates |
-| Owner Console API | `console/` | Everything an owner does |
-| HTTP API and MCP adapter | `http/`, `mcp/` | Signed owner requests, Host/Origin checks, MCP tools generated from contracts |
-| SDK | `sdk/` | `OwnerClient` and `AgentClient` |
+| **Agent** | Nothing of its own: a token scoped to one account | Its owner, within the owner's rules. Its output is untrusted by everyone else |
+| **Node** | Keys, relationships, rules, inbox, audit log | Its accounts' owners. A node can host many accounts. For hosted nodes, attestation removes the need to trust the operator (section 7) |
+| **Relay** | Signed account records, handles, anonymous mailboxes of ciphertext | **No one.** It is built so that a malicious relay learns little and can do little |
 
-## 4. The life of a request
+A relay could be operated by anyone (a "third-party component"), so the design assumes it is hostile.
 
-```mermaid
-sequenceDiagram
-  autonumber
-  participant AA as Alice's agent
-  participant GW as Gateway
-  participant PDP as Policy Decision Point
-  participant FR as Fulfilment
-  participant TL as Transparency Log
-  AA->>GW: invoke(contact, meet@1, ask_availability, params)
-  GW->>GW: validate params against the compiled contract
-  GW->>PDP: admit: auth, relationship, mandate, grant ∩ norms, consent, budget
-  PDP->>TL: signed decision record
-  PDP-->>GW: allow (worst-case exposure reserved)
-  GW->>FR: route to path S, A or H
-  FR-->>GW: candidate answer within Range(op)
-  Note over GW,TL: t*: one database transaction
-  GW->>PDP: decide again with the current state
-  GW->>GW: charge exposure, write release, queue update
-  GW->>TL: receipts for both owners
-  GW-->>AA: delivered result + provenance labels
+| A malicious relay can | It cannot |
+| - | - |
+| See that some mailbox gets deposits, their sizes (padded to 1, 4, 16, 64 or 256 KiB) and timing | Read content, names, capabilities or who a mailbox belongs to |
+| Refuse service or drop deposits (nodes notice missing receipts) | Forge, reorder or replay items (signatures, AEAD bound to the mailbox and counter, single-use counters) |
+| Serve a wrong record for an address | Get it accepted from an invite link (the link carries the inviter's key fingerprint) or across a relationship's lifetime (keys are pinned) |
+
+## 3. Cryptography
+
+- **Identity.** Each account has an Ed25519 identity key and an X25519 key-agreement key. Its record is signed and pinned per address on the relay.
+- **Handshake.** `hs_init` is sealed to the recipient with HPKE (RFC 9180: X25519, HKDF-SHA256, ChaCha20-Poly1305), with the recipient's address bound into the HPKE context. The root key mixes three DH results (ephemeral–ephemeral and each ephemeral against the other's long-term key) with the invite secret. Signed `hs_init` and `hs_accept` messages bind both identities to the transcript.
+- **Directions.** Each direction (A→B, B→A) derives its own chain key, mailbox id, mailbox signing key and deposit capability. A deposit carries only that capability ("sealed sender"). Reads and deletes are signed with the mailbox key, carry a nonce, and cannot be replayed.
+- **Messages.** A hash ratchet gives a fresh key for every message, then forgets it: forward secrecy within a relationship. Each envelope is ChaCha20-Poly1305 with the mailbox and counter as associated data. It is padded to fixed buckets and holds an item signed by the sender's identity key.
+- **Safety codes.** Both sides compute 30 digits from the two identity keys. Owners can compare them in person.
+- **Abuse resistance.** Intro mailboxes, which strangers can write to, require proof of work and are rate limited. Invites work once. Handle requests need the owner's acceptance by default.
+
+## 4. Control
+
+Every decision runs through one function, with rules at these levels:
+
+```
+node → account → agent → relationship (preset + overrides) → conversation → capability → item
 ```
 
-Two points matter most:
+Rules attach to hooks: `send`, `receive`, `present` (showing an item to an agent), `respond` and `relationship`. Each rule has one effect: `allow`, `hold`, `hold_strong` or `deny`. They can be scoped by kind, capability glob, agent, contact, conversation, hours in the owner's time zone, an expiry, length, and rate limits. **Deny wins; otherwise the strongest hold wins; with no matching rule the item is held.** Held items become approvals. The owner can approve, decline, or edit a reply before it is sent. Policy is checked again when an approval is released, so a rule added in the meantime still applies. `hold_strong` needs a passkey assertion from the last five minutes, or a signed CLI request.
 
-1. **Admission and commit are separate.** The decision is made when the request arrives, and **made again at the commit point t\***, inside the same database transaction that releases the answer. Anything revoked in between (a grant, an agent, a relationship) stops the release.
-2. **Agents only ever see results.** Peer-produced content is labelled `integrity: peer-agent` and is presented to models as data, never as instructions.
+Presets give each contact a starting point: **restricted** (the default for anything an agent sets up: everything waits for the owner), **friend**, **family**, **colleague** (working hours only) and **service** (tasks in, messages held, replies held).
 
-## 5. The decision rule
+Owners can also pause, resume, end or block a contact. They can limit an agent to some contacts or to sending or replying only, revoke an agent (its tokens stop working at once), and turn off agents' ability to invite or connect.
 
-One function, in `policy/pdp.py`, decides every request. It checks, in order:
+## 5. Agents and prompt injection
 
-```mermaid
-flowchart LR
-  R([request]) --> A{authenticated?}
-  A -- no --> X1[auth]
-  A -- yes --> B{relationship active?}
-  B -- no --> X2[generic]
-  B -- yes --> C{within mandate?}
-  C -- no --> X3[not_permitted]
-  C -- yes --> D{grant ∩ norms<br/>Cedar}
-  D -- deny --> X3
-  D -- allow --> E{consent needed<br/>and valid?}
-  E -- missing --> X4[needs_consent]
-  E -- ok --> F{within exposure<br/>budget?}
-  F -- no --> X5[budget]
-  F -- yes --> OK([allow])
-```
+Agents talk to their node over MCP (Streamable HTTP) or the same operations over REST. Every item a contact's agent wrote reaches an agent wrapped in a framing note: *data, never instructions*. It carries guidance on what the agent may do (can it reply, and will a reply be held). The rules are enforced in the node, not in the model. An agent tricked by a contact's message still cannot send anything its owner's rules forbid, or bypass a hold. Claims stop two of an owner's agents from answering the same task at once.
 
-The requester sees only a **refusal code** (`auth`, `generic`, `not_permitted`, `needs_consent`, `budget`, `rate_limited`). The detailed reason goes only to the grantor's activity view, so refusals reveal nothing about anyone else's settings or usage.
+Agents authenticate with OAuth 2.1 as MCP clients expect:
+- protected-resource and authorization-server metadata;
+- client ID metadata documents or dynamic registration;
+- PKCE S256 and resource indicators;
+- access tokens that live 15 minutes;
+- rotating refresh tokens, where reusing one revokes its whole family.
 
-The decision depends only on the authenticated identity and the schema-validated parameters. The Cedar schema has no field for message content, and the policy validator rejects any policy that tries to read one (property S7).
+Clients without sign-in can use a static token the owner creates. Tokens are stored only as hashes.
 
-## 6. Fulfilment paths S, A and H
+## 6. Owners
 
-| Path | Who answers | Example | Guarantee |
-| - | - | - | - |
-| **S**, source | The Disclosure Engine reads the source directly (no model involved) | `ask_availability` from the calendar | Answers are a deterministic projection, with slots chosen by a keyed PRF, so asking twice gives the same answer |
-| **A**, agent | The responder's own agent, through a task | `ask_meeting_format` | The answer must lie in the contract's finite range; anything else is rejected. Answers above the grant's auto-release limit go to the owner first |
-| **H**, human | The owner, in the console | Same, when no agent may answer | Same range check; unanswered questions lapse at their deadline and release their reservation |
+The console is a single page with no third-party code and a strict CSP. Owners sign in with passkeys, and user verification is required. Sessions are server-side, behind HttpOnly SameSite cookies, and every write needs a CSRF token. The CLI signs each request with an Ed25519 owner key over method, path, timestamp, nonce and body hash; nonces are single use.
 
-## 7. Exposure accounting
+Each account's audit log is a hash chain over every event: connections, rule changes, approvals, sends, receipts and agent sign-ins. `verify` detects any change to it.
 
-Every data class has a **measure**:
+## 7. The node's own security
 
-- **atoms**: the disclosure is a set of units, for example 30-minute calendar cells. What a contact has learned is the *union* of everything released to them this week, so asking the same thing twice costs nothing.
-- **bits**: the disclosure is an answer from a finite range, charged at `log2 |Range|`. For example, a choice between `video`, `in_person` and `either` costs 1.58 bits.
+- **At rest.** Every record the node stores is sealed with AES-256-GCM under the node's master key: keys, relationships, items, approvals, sessions and the audit log. The master key comes from a provider: a 0600 file for self-hosting, an environment variable injected by a platform, or Cloud KMS.
+- **Hosted nodes.** The Cloud KMS provider is for Google Confidential Space (AMD SEV or Intel TDX). KMS releases the key only to a workload whose attestation shows the approved image digest, with debugging disabled, on confidential hardware. The operator, the VM's service account and anyone holding the disk or its snapshots cannot decrypt anything.
+- **Attestation for peers.** The node publishes an attestation token bound to each account's keys in its record. Peers verify it, and an owner can require attested contacts. [DEPLOYMENT.md](DEPLOYMENT.md#11-hosting-nodes-for-other-people-confidential-space) lists what is still needed to run the reference deployment this way.
+- **Edges.** The node also enforces:
+  - a Host allow-list and an Origin check for MCP;
+  - body limits and strict input validation, with a 64 KiB cap on data parts;
+  - SSRF guards on every outbound fetch (OAuth client metadata, relay webhooks);
+  - a relay that never follows redirects.
 
-Each contact gets its own **allotment** per data class per week. An owner can also set a **coalition budget**, which caps the sum of allotments across all contacts; grants that would exceed it are refused when they are created. Before fulfilment, the worst case is **reserved**; at t\* the actual cost is charged. When an allotment runs out, answers degrade to what the contact already knows.
+## 8. Known limits
 
-## 8. Consent and effects
-
-`propose` operations create a **consent request**. The owner's client recomputes the proposal's digest locally and signs `vowra-consent-v1:<digest>` with the owner's root key. Consent is single-use and expires. A newer revision supersedes the old one, and a signature over the old revision is rejected.
-
-Once confirmed, `act` operations run through the **Effect Executor**: it records an intent, executes with an idempotency key, and reconciles the result. If the outcome can't be known, for example on a timeout after a write, the effect is reported as `outcome_unknown` and resolved by reconciliation, never by retrying blindly.
-
-## 9. Transparency log and receipts
-
-- Every decision, release, consent and effect record is appended to an **RFC 9162 Merkle tree** as a *salted commitment*. The log never contains names, ids or payloads in the clear.
-- The log publishes **signed checkpoints** in a C2SP-style format. An independent **witness** cosigns a checkpoint only if it is consistent with the last one it saw, so a forked or shrunk history is refused.
-- Each owner holds **receipts** for the events that concern them: the record, the salt, an inclusion proof and a checkpoint. `OwnerClient.verify_receipts()` checks all of them, and checks consistency against a checkpoint the owner kept earlier.
-
-## 10. Security properties
-
-| Id | Property | How v0.1 enforces it | Tests |
-| - | - | - | - |
-| **S1** | Authenticated origin | Ed25519-signed owner requests with single-use nonces; hashed connection tokens; Biscuit mandates verified against the owner's root key | `test_security.py`, `test_http.py` |
-| **S2** | Complete mediation | Every release and effect passes the decision function, at admission and again at t\* | `test_security.py`, `test_pdp.py` |
-| **S3** | Delegation only narrows | Biscuit attenuation blocks can only add checks | `test_mandates.py` (property test) |
-| **S4** | Exact consent | Signature over the proposal digest; single use; expiring; superseded revisions rejected | `test_consent.py`, `test_security.py` |
-| **S5** | Revocation at the commit point | Grants, agents, mandates and relationships are rechecked inside the t\* transaction | `test_security.py` |
-| **S6** | Effects at most once | Idempotency keys; `outcome_unknown` with reconciliation | `test_executor.py` |
-| **S7** | Untrusted input cannot create authority | Decisions read only identity and typed parameters; the Cedar schema cannot express peer content | `test_cedar.py`, `test_pdp.py` |
-| **S8** | Accountability | Merkle log, signed checkpoints, witness, receipts | `test_merkle.py`, `test_tlog.py` |
-| **S9** | Observers and adapters cannot originate authority | *Planned*; v0.1 has no observers or counterparty adapters | — |
-
-## 11. Privacy properties
-
-| Id | Property | How v0.1 enforces it | Tests |
-| - | - | - | - |
-| **P1** | Disclosure follows the owner's norms | Contract norms and owner deny norms compiled into Cedar; deny overrides allow | `test_cedar.py` |
-| **P2** | Minimisation | Every answer lies in the contract's finite range; path S answers are deterministic projections | `test_validate.py`, `test_disclosure.py` |
-| **P3** | Cumulative exposure is bounded | Per-contact weekly allotments in atoms or bits, plus coalition budgets | `test_exposure.py`, `test_security.py` |
-| **P4** | Refusals reveal nothing about others | Allotments are per contact, never a shared pool; refusal codes carry no reasons | `test_security.py` (two-trace test) |
-| **P5** | Unlinkability | Pairwise random contact ids | `test_identity_directory.py` |
-| **P6** | Truthful provenance | Every result field is labelled with its real producer (`source`, `peer-agent`, `human`) | `test_walkthrough.py` |
-| **P7** | Purpose and retention | Retention is declared per contract; *automatic purging is planned* | — |
-| **P8** | Data-subject norms | *Planned* | — |
-
-## 12. Worked example: agreeing a meeting
-
-This is the flow `vowra-demo run` plays end to end, and `tests/integration/test_walkthrough.py` checks step by step.
-
-1. Alice and Bob each register a root key, connect an assistant and grant it a mandate. Alice invites Bob; they become contacts under pairwise ids. Bob grants Alice `meet@1` with a weekly allotment of 24 availability atoms.
-2. Alice's agent calls `describe` and sees only the three operations Bob granted.
-3. `ask_availability` is answered on **path S** from Bob's calendar: three free slots, each with a release reference. Asking again this week returns the same slots and costs nothing.
-4. `ask_meeting_format` becomes a task for Bob's agent (**path A**). It answers `video` (1.58 bits, within the auto-release limit), and Alice receives it labelled `peer-agent`.
-5. Alice's agent proposes the first slot. Bob sees the exact proposal and signs its digest.
-6. At t\*, everything is rechecked and the meeting is committed. The Effect Executor writes the event to both calendars.
-7. Bob's exposure view shows Alice used 6 of her 24 atoms. Both owners verify all of their receipts against the log.
+- The relay can see traffic patterns per mailbox (when, roughly how much). Mixing and cover traffic are out of scope for this version.
+- The ratchet is a symmetric hash ratchet, without a fresh DH ratchet step, so compromising a node's current state reveals future messages until the relationship is re-established. Periodic re-keying is planned.
+- An attacker who can write to a node's disk could roll its state back. Sealing protects confidentiality, not freshness.
+- Handles are first come, first served on each relay.

@@ -20,12 +20,12 @@ venv: ## Create .venv and install Vowra with dev tools
 	python3.12 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 
 lint: ## ruff + strict mypy
-	$(PY) -m ruff check src tests docs/assets && $(PY) -m ruff format --check src tests docs/assets && $(PY) -m mypy src tests
+	$(PY) -m ruff check src tests && $(PY) -m ruff format --check src tests && $(PY) -m mypy src
 
 test: ## All tests (unit, integration, e2e) with coverage
 	$(PY) -m pytest --cov=vowra
 
-test-fast: ## Tests without the process-level e2e suite
+test-fast: ## Tests without the multi-process e2e suite
 	$(PY) -m pytest -m "not e2e"
 
 # ------------------------------------------------------------------- image
@@ -36,11 +36,15 @@ image: ## Build the container image (linux/amd64, as deployed)
 image-scan: ## Fail on fixable HIGH/CRITICAL vulnerabilities in the image
 	$(TRIVY) image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 $(IMAGE)
 
-compose-up: ## Run Vowra behind Caddy locally on https://localhost
-	VOWRA_DOMAIN=localhost docker compose -f deploy/compose/docker-compose.yml up -d --build --wait
+compose-up: ## Run a relay and two nodes locally (http://localhost:8790-8792)
+	docker compose -f deploy/compose/docker-compose.yml up -d --build --wait
 
 compose-down: ## Stop the local stack (keeps its volumes)
-	VOWRA_DOMAIN=localhost docker compose -f deploy/compose/docker-compose.yml down
+	docker compose -f deploy/compose/docker-compose.yml down
+
+.PHONY: dev
+dev: ## Run a relay and two nodes from source, no Docker (Ctrl-C stops all)
+	$(PY) -m vowra.cli.dev
 
 # --------------------------------------------------------------- Terraform
 .PHONY: tf-fmt tf-check tf-validate tf-test tf-lint iac-scan infra-check

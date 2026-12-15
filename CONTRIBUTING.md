@@ -1,6 +1,6 @@
 # Contributing to Vowra
 
-Thanks for helping. Vowra decides what AI agents may do and reveal on behalf of people, so every change is held to one rule: **it must not weaken a security or privacy property** (S1–S9, P1–P8 in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+Thanks for helping. Vowra carries messages between AI agents acting for people, so every change is held to one rule: **it must not weaken a security or privacy property** described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Development setup
 
@@ -22,10 +22,9 @@ make infra-check
 
 ## Pull requests
 
-- Keep each pull request focused on one change, with tests. A change to the decision path (`policy/`, `gateway/`, `exposure/`, `consent/`, `authority/`) needs a test that fails without it.
-- New contracts go in `src/vowra/contracts/builtin/` and must compile. The compiler is the CI gate for contracts.
+- Keep each pull request focused on one change, with tests. A change to cryptography, the relay's access rules, policy or authentication (`crypto/`, `relay/`, `node/policy.py`, `node/api/`) needs a test that fails without it.
+- A change to the wire format updates [spec/PROTOCOL.md](spec/PROTOCOL.md) in the same pull request.
 - `ruff check`, `mypy --strict` and the full test suite must pass. CI runs the same `make` targets.
-- If you change the diagrams, edit `docs/assets/build_diagrams.py` and run `python docs/assets/build_diagrams.py`. Don't edit the SVGs by hand.
 - Never commit real infrastructure values. Use `*.local.tfvars` files, which are git-ignored (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
 
 ## Reporting security issues

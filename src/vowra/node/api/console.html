@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vowra console</title>
+<style>
+:root{--bg:#f7f7fa;--card:#fff;--ink:#1b1b1f;--muted:#666;--line:#e3e3ea;--accent:#3b3bd6;--warn:#b25b00;--bad:#b00020;--ok:#1d7a3a}
+@media (prefers-color-scheme:dark){:root{--bg:#141418;--card:#1d1d23;--ink:#ececf1;--muted:#9a9aa6;--line:#2e2e38;--accent:#8b8bff}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;align-items:center;gap:1rem;padding:.8rem 1.2rem;border-bottom:1px solid var(--line);background:var(--card)}
+header b{font-size:1.1rem}header .who{margin-left:auto;color:var(--muted)}
+nav{display:flex;gap:.3rem;padding:.5rem 1.2rem;flex-wrap:wrap}nav button{background:none;color:var(--ink);border:1px solid transparent}
+nav button.on{border-color:var(--line);background:var(--card)}
+main{max-width:60rem;margin:0 auto;padding:1rem 1.2rem 4rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem;margin:.8rem 0}
+button{font:inherit;padding:.4rem .9rem;border-radius:6px;border:0;background:var(--accent);color:#fff;cursor:pointer}
+button.ghost{background:none;color:var(--accent);border:1px solid var(--line)}button.bad{background:var(--bad)}
+input,select,textarea{font:inherit;padding:.4rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);width:100%}
+label{display:block;margin:.5rem 0}.row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}.row>*{flex:0 0 auto}.grow{flex:1 1 auto!important}
+.muted{color:var(--muted);font-size:.9rem}.pill{display:inline-block;padding:0 .5rem;border-radius:99px;border:1px solid var(--line);font-size:.8rem}
+.state-active{color:var(--ok)}.state-paused,.state-requested_in,.state-requested_out{color:var(--warn)}.state-ended,.state-blocked,.state-declined{color:var(--bad)}
+code,pre{background:var(--bg);padding:.1rem .3rem;border-radius:4px;word-break:break-all;white-space:pre-wrap}
+.msg{border-left:3px solid var(--line);padding:.3rem .7rem;margin:.4rem 0}.msg.out{border-color:var(--accent)}
+#toast{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:.5rem 1rem;border-radius:8px;display:none}
+.hidden{display:none}
+</style>
+<header><b>Vowra</b><span class="muted">your node</span><span class="who" id="who"></span><button class="ghost hidden" id="logout">Sign out</button></header>
+<nav id="nav" class="hidden"></nav>
+<main id="main"><p class="muted">Loading…</p></main>
+<div id="toast"></div>
+<script src="/console/app.js"></script>
+</html>

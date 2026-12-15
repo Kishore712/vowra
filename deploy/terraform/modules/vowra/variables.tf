@@ -128,10 +128,21 @@ variable "allow_iap_ssh" {
   default     = true
 }
 
-variable "maintenance_interval_seconds" {
-  description = "Interval for Vowra's lapse sweep and effect reconciliation."
-  type        = number
-  default     = 30
+variable "relay_domain" {
+  description = "Public name of the relay. Defaults to relay.<domain>; it must resolve to the same IP."
+  type        = string
+  default     = null
+}
+
+variable "signup" {
+  description = "Whether anyone may create an account on the node (open) or not (closed)."
+  type        = string
+  default     = "open"
+
+  validation {
+    condition     = contains(["open", "closed"], var.signup)
+    error_message = "signup must be open or closed."
+  }
 }
 
 variable "dns_managed_zone" {

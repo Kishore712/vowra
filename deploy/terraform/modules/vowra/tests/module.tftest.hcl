@@ -79,13 +79,18 @@ run "cloud_init_runs_the_pinned_image_behind_caddy" {
   }
 
   assert {
-    condition     = strcontains(google_compute_instance.this.metadata["user-data"], "VOWRA_ALLOWED_HOSTS=vowra.example.com,127.0.0.1:*")
-    error_message = "Vowra must accept only the public domain (and its own health check)."
+    condition     = strcontains(google_compute_instance.this.metadata["user-data"], "VOWRA_ALLOWED_HOSTS=vowra.example.com,127.0.0.1:8791")
+    error_message = "The node must accept only its public domain (and its own health check)."
   }
 
   assert {
-    condition     = strcontains(google_compute_instance.this.metadata["user-data"], "--network vowra-internal") && strcontains(google_compute_instance.this.metadata["user-data"], "docker network create --internal vowra-internal")
-    error_message = "Vowra must sit on an internal-only Docker network."
+    condition     = strcontains(google_compute_instance.this.metadata["user-data"], "VOWRA_PUBLIC_URL=https://relay.vowra.example.com") && strcontains(google_compute_instance.this.metadata["user-data"], "--network-alias relay.vowra.example.com")
+    error_message = "The relay must serve on relay.<domain>, reachable from the node through Caddy."
+  }
+
+  assert {
+    condition     = strcontains(google_compute_instance.this.metadata["user-data"], "--name vowra-relay \\\n        --network vowra-internal") && strcontains(google_compute_instance.this.metadata["user-data"], "docker network create --internal vowra-internal")
+    error_message = "The relay must sit on an internal-only Docker network."
   }
 
   assert {

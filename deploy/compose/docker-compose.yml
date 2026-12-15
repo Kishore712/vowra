@@ -1,61 +1,65 @@
-# Production-shaped stack: Vowra behind Caddy (TLS), state on a named volume.
-# Locally:   VOWRA_DOMAIN=localhost docker compose -f deploy/compose/docker-compose.yml up --build
-# On a VM the same containers are started by systemd (see deploy/terraform).
+# A complete local Vowra: one relay and two nodes (think: your node and a
+# friend's), each with its own data volume. Plain HTTP on localhost, which
+# browsers treat as a secure context, so passkeys work.
+#
+#   docker compose -f deploy/compose/docker-compose.yml up --build --wait
+#
+#   relay   http://localhost:8790
+#   node A  http://localhost:8791   (console: /console/, MCP: /mcp)
+#   node B  http://localhost:8792
+#
+# For a public deployment (TLS through Caddy) see docs/DEPLOYMENT.md.
 name: vowra
 
+x-hardening: &hardening
+  image: ${VOWRA_IMAGE:-vowra:dev}
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp:size=16m,mode=1777
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
 services:
-  vowra:
-    image: ${VOWRA_IMAGE:-vowra:dev}
+  relay:
+    <<: *hardening
     build:
       context: ../..
-    restart: unless-stopped
+    command: ["vowra-relay"]
     environment:
-      VOWRA_ALLOWED_HOSTS: "${VOWRA_DOMAIN:?set VOWRA_DOMAIN},127.0.0.1:*"
-      VOWRA_MAINTENANCE_SECONDS: "30"
-    volumes:
-      - vowra-data:/data
-    read_only: true
-    tmpfs:
-      - /tmp:size=16m,mode=1777
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    expose: ["8787"]
-    networks: [internal]
-    logging:
-      driver: json-file
-      options: { max-size: "10m", max-file: "5" }
+      VOWRA_PORT: "8790"
+      VOWRA_PUBLIC_URL: http://localhost:8790
+    volumes: [relay-data:/data]
+    ports: ["127.0.0.1:8790:8790"]
 
-  caddy:
-    image: caddy:2.10-alpine
-    restart: unless-stopped
-    depends_on:
-      vowra:
-        condition: service_healthy
+  node-a:
+    <<: *hardening
+    depends_on: { relay: { condition: service_healthy } }
     environment:
-      VOWRA_DOMAIN: ${VOWRA_DOMAIN:?set VOWRA_DOMAIN}
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    volumes:
-      - ../caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
-    read_only: true
-    tmpfs:
-      - /tmp:size=16m
-    cap_drop: [ALL]
-    cap_add: [NET_BIND_SERVICE]
-    security_opt: ["no-new-privileges:true"]
-    networks: [internal, public]
+      VOWRA_PORT: "8791"
+      VOWRA_PUBLIC_URL: http://localhost:8791
+      VOWRA_RELAY_URL: http://relay:8790
+      VOWRA_ALLOWED_HOSTS: localhost:8791,127.0.0.1:8791
+      VOWRA_POW_BITS: "14"
+    volumes: [node-a-data:/data]
+    ports: ["127.0.0.1:8791:8791"]
+
+  node-b:
+    <<: *hardening
+    depends_on: { relay: { condition: service_healthy } }
+    environment:
+      VOWRA_PORT: "8792"
+      VOWRA_PUBLIC_URL: http://localhost:8792
+      VOWRA_RELAY_URL: http://relay:8790
+      VOWRA_ALLOWED_HOSTS: localhost:8792,127.0.0.1:8792
+      VOWRA_POW_BITS: "14"
+    volumes: [node-b-data:/data]
+    ports: ["127.0.0.1:8792:8792"]
 
 volumes:
-  vowra-data:
-  caddy-data:
-  caddy-config:
-
-networks:
-  # Vowra has no route to the outside world; only Caddy is published.
-  internal:
-    internal: true
-  public: {}
+  relay-data:
+  node-a-data:
+  node-b-data:

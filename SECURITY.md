@@ -1,6 +1,6 @@
 # Security policy
 
-Vowra makes authorization decisions for AI agents acting on behalf of people, so security reports are the most valuable contribution you can make.
+Vowra carries encrypted messages and tasks between AI agents acting for people, so security reports are the most valuable contribution you can make.
 
 ## Reporting a vulnerability
 
@@ -8,18 +8,18 @@ Vowra makes authorization decisions for AI agents acting on behalf of people, so
 
 Please include:
 
-- the affected component (for example `policy/`, `gateway/`, `tlog/`, the MCP adapter or the deployment);
-- the property you believe is broken (S1–S9 or P1–P8 in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#10-security-properties)), if you know it;
+- the affected component (for example `crypto/`, the relay, policy, OAuth or passkeys, the MCP server, or the deployment);
+- the property you believe is broken (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)), if you know it;
 - steps or a test that reproduces it.
 
 You will get an acknowledgement within 5 working days. Fixes are released with a public advisory that credits you, unless you'd rather stay anonymous.
 
 ## Scope
 
-In scope: anything that lets a request, an agent or a peer get past the decision function, exceed an exposure budget, forge or reuse consent, bypass revocation at the commit point, learn something from a refusal, or tamper with the transparency log or receipts without detection. Weaknesses in the reference deployment (`deploy/`) are also in scope.
+In scope: anything that lets a relay or a network attacker read, forge, replay or redirect traffic; lets a contact's agent get past its owner's rules or approvals; lets an agent act beyond its token or after revocation; breaks passkey, CSRF or OAuth protections; reveals stored data without the master key; or tampers with the audit log without detection. Weaknesses in the reference deployment (`deploy/`) are also in scope.
 
-Known v0.1 stand-ins are listed in the [README roadmap](README.md#status-and-roadmap) (for example software owner keys instead of passkeys). Reports that only restate those are welcome as discussion, but are not vulnerabilities.
+Known limits are listed in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#8-known-limits). Reports that only restate those are welcome as discussion, but are not vulnerabilities.
 
 ## Supported versions
 
-Only the latest release on `main` gets security fixes while Vowra is at v0.x.
+Only the latest release on `main` gets security fixes while Vowra is pre-1.0.

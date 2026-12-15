@@ -2,6 +2,7 @@
 # Container-Optimized OS. /etc is volatile on COS and this file is applied on
 # every boot, so the units below are rewritten and restarted each time.
 # State lives only on the attached data disk, mounted at /mnt/disks/vowra.
+# One VM runs a relay (https://RELAY_DOMAIN) and a node (https://DOMAIN).
 
 write_files:
   - path: /etc/vowra/Caddyfile
@@ -16,7 +17,7 @@ write_files:
     content: |
       [Unit]
       Description=Format (first boot only) and mount the Vowra data disk
-      Before=vowra.service caddy.service
+      Before=vowra-relay.service vowra-node.service caddy.service
 
       [Service]
       Type=oneshot
@@ -28,9 +29,9 @@ write_files:
         if ! blkid "$dev" >/dev/null; then mkfs.ext4 -m 0 -E lazy_itable_init=0,lazy_journal_init=0,discard "$dev"; fi; \
         mkdir -p /mnt/disks/vowra; \
         mountpoint -q /mnt/disks/vowra || mount -o discard,defaults,nosuid,nodev,noexec "$dev" /mnt/disks/vowra; \
-        mkdir -p /mnt/disks/vowra/vowra /mnt/disks/vowra/caddy/data /mnt/disks/vowra/caddy/config; \
-        chown 10001:10001 /mnt/disks/vowra/vowra; \
-        chmod 0700 /mnt/disks/vowra/vowra'
+        mkdir -p /mnt/disks/vowra/relay /mnt/disks/vowra/node /mnt/disks/vowra/caddy/data /mnt/disks/vowra/caddy/config; \
+        chown 10001:10001 /mnt/disks/vowra/relay /mnt/disks/vowra/node; \
+        chmod 0700 /mnt/disks/vowra/relay /mnt/disks/vowra/node'
 
   - path: /etc/systemd/system/vowra-host-firewall.service
     permissions: "0644"
@@ -46,12 +47,12 @@ write_files:
       ExecStart=/sbin/iptables -w -A INPUT -p tcp -m multiport --dports 80,443 -j ACCEPT
       ExecStart=/sbin/iptables -w -A INPUT -p udp --dport 443 -j ACCEPT
 
-  - path: /etc/systemd/system/vowra.service
+  - path: /etc/systemd/system/vowra-relay.service
     permissions: "0644"
     owner: root
     content: |
       [Unit]
-      Description=Vowra service container
+      Description=Vowra relay (stores only ciphertext and signed records)
       Requires=docker.service vowra-disk.service
       After=docker.service vowra-disk.service network-online.target
       Wants=network-online.target
@@ -61,19 +62,58 @@ write_files:
       ExecStartPre=/bin/mkdir -p /var/lib/vowra-docker
       ExecStartPre=/usr/bin/docker-credential-gcr configure-docker --registries=${registry_host}
       ExecStartPre=-/usr/bin/docker network create --internal vowra-internal
-      ExecStartPre=-/usr/bin/docker rm -f vowra
+      ExecStartPre=-/usr/bin/docker rm -f vowra-relay
       ExecStartPre=/usr/bin/docker pull ${vowra_image}
-      ExecStart=/usr/bin/docker run --rm --name vowra \
+      ExecStart=/usr/bin/docker run --rm --name vowra-relay \
+        --network vowra-internal \
+        --read-only --tmpfs /tmp:size=16m \
+        --cap-drop ALL --security-opt no-new-privileges:true \
+        --pids-limit 256 --memory 384m \
+        --log-driver json-file --log-opt max-size=10m --log-opt max-file=5 \
+        -v /mnt/disks/vowra/relay:/data \
+        -e VOWRA_PORT=8790 \
+        -e VOWRA_PUBLIC_URL=https://${relay_domain} \
+        ${vowra_image} vowra-relay
+      ExecStop=/usr/bin/docker stop -t 20 vowra-relay
+      Restart=always
+      RestartSec=5
+
+  - path: /etc/systemd/system/vowra-node.service
+    permissions: "0644"
+    owner: root
+    content: |
+      [Unit]
+      Description=Vowra node (keys, policy and inboxes; records encrypted at rest)
+      Requires=docker.service vowra-disk.service
+      After=docker.service vowra-disk.service network-online.target vowra-relay.service caddy.service
+      Wants=network-online.target
+
+      [Service]
+      Environment=HOME=/var/lib/vowra-docker
+      ExecStartPre=/bin/mkdir -p /var/lib/vowra-docker
+      ExecStartPre=/usr/bin/docker-credential-gcr configure-docker --registries=${registry_host}
+      ExecStartPre=-/usr/bin/docker network create --internal vowra-internal
+      ExecStartPre=-/usr/bin/docker network create vowra-public
+      ExecStartPre=-/usr/bin/docker rm -f vowra-node
+      ExecStartPre=/usr/bin/docker pull ${vowra_image}
+      ExecStartPre=/usr/bin/docker create --name vowra-node \
         --network vowra-internal \
         --read-only --tmpfs /tmp:size=16m \
         --cap-drop ALL --security-opt no-new-privileges:true \
         --pids-limit 256 --memory 512m \
         --log-driver json-file --log-opt max-size=10m --log-opt max-file=5 \
-        -v /mnt/disks/vowra/vowra:/data \
-        -e VOWRA_ALLOWED_HOSTS=${domain},127.0.0.1:* \
-        -e VOWRA_MAINTENANCE_SECONDS=${maintenance_seconds} \
-        ${vowra_image}
-      ExecStop=/usr/bin/docker stop -t 20 vowra
+        -v /mnt/disks/vowra/node:/data \
+        -e VOWRA_PORT=8791 \
+        -e VOWRA_PUBLIC_URL=https://${domain} \
+        -e VOWRA_RELAY_URL=https://${relay_domain} \
+        -e VOWRA_ALLOWED_HOSTS=${domain},127.0.0.1:8791 \
+        -e VOWRA_SIGNUP=${signup} \
+        ${vowra_image} vowra-node
+      # The node needs egress (OAuth client metadata, attestation keys) and reaches
+      # the relay through Caddy, which answers for the relay's name on vowra-public.
+      ExecStartPre=/usr/bin/docker network connect vowra-public vowra-node
+      ExecStart=/usr/bin/docker start -a vowra-node
+      ExecStop=/usr/bin/docker stop -t 20 vowra-node
       Restart=always
       RestartSec=5
 
@@ -82,9 +122,9 @@ write_files:
     owner: root
     content: |
       [Unit]
-      Description=Caddy TLS proxy for Vowra
+      Description=Caddy TLS proxy for the Vowra relay and node
       Requires=docker.service vowra-disk.service vowra-host-firewall.service
-      After=docker.service vowra-disk.service vowra-host-firewall.service vowra.service
+      After=docker.service vowra-disk.service vowra-host-firewall.service vowra-relay.service
 
       [Service]
       Environment=HOME=/var/lib/vowra-docker
@@ -93,13 +133,14 @@ write_files:
       ExecStartPre=-/usr/bin/docker network create --internal vowra-internal
       ExecStartPre=/usr/bin/docker pull ${caddy_image}
       ExecStartPre=/usr/bin/docker create --name caddy \
-        --network vowra-public \
+        --network vowra-public --network-alias ${relay_domain} \
         -p 80:80 -p 443:443 -p 443:443/udp \
         --read-only --tmpfs /tmp:size=16m \
         --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true \
         --pids-limit 256 --memory 256m \
         --log-driver json-file --log-opt max-size=10m --log-opt max-file=5 \
         -e VOWRA_DOMAIN=${domain} \
+        -e VOWRA_RELAY_DOMAIN=${relay_domain} \
         -v /etc/vowra/Caddyfile:/etc/caddy/Caddyfile:ro \
         -v /mnt/disks/vowra/caddy/data:/data \
         -v /mnt/disks/vowra/caddy/config:/config \
@@ -113,4 +154,4 @@ write_files:
 runcmd:
   - systemctl daemon-reload
   - systemctl start vowra-disk.service vowra-host-firewall.service
-  - systemctl start vowra.service caddy.service
+  - systemctl start vowra-relay.service caddy.service vowra-node.service
