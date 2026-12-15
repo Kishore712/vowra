@@ -8,7 +8,7 @@ TF_DIR    := deploy/terraform
 TF_ROOTS  := $(TF_DIR)/modules/vowra $(TF_DIR)/bootstrap $(TF_DIR)/live
 ENVS      := staging production
 TRIVY     := docker run --rm -v $(CURDIR):/src:ro -v /var/run/docker.sock:/var/run/docker.sock -v vowra-trivy-cache:/root/.cache aquasec/trivy:latest
-TFLINT    := docker run --rm -v $(CURDIR)/$(TF_DIR):/t --entrypoint sh ghcr.io/terraform-linters/tflint:latest -c
+TFLINT    := docker run --rm -e GITHUB_TOKEN -v $(CURDIR)/$(TF_DIR):/t --entrypoint sh ghcr.io/terraform-linters/tflint:latest -c
 
 .PHONY: help
 help: ## Show this help

@@ -46,4 +46,7 @@ jobs:
       - run: make tf-check
       - run: make tf-test
       - run: make tf-lint
+        env:
+          # Authenticates tflint's ruleset download (anonymous GitHub API calls are rate-limited on shared runners).
+          GITHUB_TOKEN: ${{ github.token }}
       - run: make iac-scan
