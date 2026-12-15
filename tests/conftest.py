@@ -60,7 +60,15 @@ def net() -> Iterator[Net]:
         yield Net(store, http)
 
 
-def make_pair(net: Net, a_preset: str = "friend", b_preset: str = "friend") -> Pair:
+NOTHING = {"shares": [], "unsure": False, "prompted_by": "owner"}  # a declaration that shares nothing about anyone
+
+
+def mark_known(node: Node, account_id: str, contact_id: str) -> None:
+    """As if the owner already approved a first message to this contact, so that tests about other things skip that step."""
+    node._store_item(account_id, contact_id, "out", "sent", {"id": "itm_first", "type": "message", "relationship_id": contact_id, "parts": []})
+
+
+def make_pair(net: Net, a_preset: str = "friend", b_preset: str = "friend", *, private: bool = False, new: bool = False) -> Pair:
     na, nb = net.node("http://a.test"), net.node("http://b.test")
     alice = na.create_account("Alice", handle="alice")
     bob = nb.create_account("Bob", handle="bob")
@@ -70,9 +78,13 @@ def make_pair(net: Net, a_preset: str = "friend", b_preset: str = "friend") -> P
     (ca,) = na.owner_contacts(alice["id"])
     (cb,) = nb.owner_contacts(bob["id"])
     assert ca["state"] == cb["state"] == "active"
-    return Pair(
-        net, na, nb, alice, bob, ca["contact_id"], cb["contact_id"], na.create_agent(alice["id"], "Alice's Muse"), nb.create_agent(bob["id"], "Bob's Claude")
-    )
+    if not new:
+        mark_known(na, alice["id"], ca["contact_id"])
+        mark_known(nb, bob["id"], cb["contact_id"])
+    muse = na.create_agent(alice["id"], "Alice's Muse", name="muse", private_access=private)
+    claude = nb.create_agent(bob["id"], "Bob's Claude", name="claude", private_access=private)
+    net.settle()
+    return Pair(net, na, nb, alice, bob, ca["contact_id"], cb["contact_id"], muse, claude)
 
 
 @pytest.fixture

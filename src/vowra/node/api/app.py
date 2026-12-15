@@ -44,11 +44,14 @@ MAX_BODY = 512 * 1024
 
 
 def _error(e: NodeError) -> JSONResponse:
-    return JSONResponse({"error": {"code": e.code, "message": e.message}}, status_code=e.status, headers=SECURITY_HEADERS)
+    return JSONResponse(e.to_dict(), status_code=e.status, headers=SECURITY_HEADERS)
 
 
 def _ok(body: Any, status: int = 200) -> JSONResponse:
     return JSONResponse(body, status_code=status, headers=SECURITY_HEADERS)
+
+
+CONSENT_FIELDS = ("csrf", "decision", "agent", "label", "name", "private_access")
 
 
 class NodeApp:
@@ -247,6 +250,11 @@ class NodeApp:
                 R("/v1/owner/contacts/{cid}/accept", o(lambda a, b, p, q, s: n.accept_request(a, p["cid"], b.get("preset"))), methods=["POST"]),
                 R("/v1/owner/contacts/{cid}/decline", o(lambda a, b, p, q, s: _done(n.decline_request, a, p["cid"])), methods=["POST"]),
                 R("/v1/owner/contacts/{cid}/preset", o(lambda a, b, p, q, s: n.set_preset(a, p["cid"], str(b.get("preset")))), methods=["PUT"]),
+                R("/v1/owner/contacts/{cid}/agents", o(lambda a, b, p, q, s: n.set_contact_agents(a, p["cid"], b.get("agents"))), methods=["PUT"]),
+                R("/v1/owner/items/{id}/reassign", o(lambda a, b, p, q, s: n.reassign(a, p["id"], b.get("agent_id") or None)), methods=["POST"]),
+                R("/v1/owner/protected", o(lambda a, b, p, q, s: n.protected(a), write=False), methods=["GET"]),
+                R("/v1/owner/protected", o(lambda a, b, p, q, s: n.add_protected(a, b.get("label"), b.get("value"))), methods=["POST"]),
+                R("/v1/owner/protected/{id}", o(lambda a, b, p, q, s: _done(n.delete_protected, a, p["id"])), methods=["DELETE"]),
                 R("/v1/owner/contacts/{cid}/timeline", o(lambda a, b, p, q, s: n.timeline(a, p["cid"]), write=False), methods=["GET"]),
                 R("/v1/owner/contacts/{cid}/{action}", o(lambda a, b, p, q, s: n.set_relationship_state(a, p["cid"], p["action"])), methods=["POST"]),
                 R("/v1/owner/approvals", o(lambda a, b, p, q, s: n.approvals(a, q.get("state", "pending")), write=False), methods=["GET"]),
@@ -260,9 +268,9 @@ class NodeApp:
                 R("/v1/owner/rules", o(lambda a, b, p, q, s: n.add_rule(a, b)), methods=["POST"]),
                 R("/v1/owner/rules/{id}", o(lambda a, b, p, q, s: _done(n.delete_rule, a, p["id"])), methods=["DELETE"]),
                 R("/v1/owner/explain", o(lambda a, b, p, q, s: n.explain(a, b)), methods=["POST"]),
-                R("/v1/owner/agents", o(lambda a, b, p, q, s: n.agents(a), write=False), methods=["GET"]),
-                R("/v1/owner/agents/tokens", o(lambda a, b, p, q, s: n.create_static_token(a, str(b.get("label") or "Agent"))), methods=["POST"]),
-                R("/v1/owner/agents/{id}", o(lambda a, b, p, q, s: n.update_agent(a, p["id"], b)), methods=["PATCH"]),
+                R("/v1/owner/agents", o(lambda a, b, p, q, s: [n.agent_view(a, x) for x in n.agents(a)], write=False), methods=["GET"]),
+                R("/v1/owner/agents/tokens", o(lambda a, b, p, q, s: n.create_static_token(a, **_new_agent(b))), methods=["POST"]),
+                R("/v1/owner/agents/{id}", o(lambda a, b, p, q, s: n.agent_view(a, n.update_agent(a, p["id"], b))), methods=["PATCH"]),
                 R("/v1/owner/agents/{id}/revoke", o(lambda a, b, p, q, s: _done(n.revoke_agent, a, p["id"])), methods=["POST"]),
                 R(
                     "/v1/owner/events",
@@ -303,6 +311,7 @@ class NodeApp:
             Route("/console", lambda r: RedirectResponse("/console/")),
             Route("/console/", self.console_page),
             Route("/console/app.js", self.console_js),
+            Route("/skill.md", self.skill),
             *owner_ops(),
             *agent_routes,
         ]
@@ -354,7 +363,7 @@ class NodeApp:
             return HTMLResponse(_page("Can't connect", f"<p>{html.escape(e.message)}</p>"), status_code=400, headers={**SECURITY_HEADERS})
         s = self.auth.session(request.cookies.get(SESSION_COOKIE))
         if not s or s.get("kind") != "owner":
-            nxt = "/oauth/authorize?" + urlencode({k: v for k, v in q.items() if k not in ("csrf", "decision", "agent", "label")})
+            nxt = "/oauth/authorize?" + urlencode({k: v for k, v in q.items() if k not in CONSENT_FIELDS})
             return RedirectResponse("/console/?" + urlencode({"next": nxt}), status_code=302)
         account_id = str(s["account_id"])
         client = req["client"]
@@ -367,9 +376,19 @@ class NodeApp:
                 return RedirectResponse(redirect + sep + urlencode({"error": "access_denied", "state": req["state"] or ""}), status_code=302)
             agent_choice = q.get("agent", "new")
             if agent_choice == "new":
-                agent = await anyio.to_thread.run_sync(
-                    lambda: self.node.create_agent(account_id, q.get("label") or client["client_name"], kind="oauth", client_id=client["client_id"])
-                )
+                try:
+                    agent = await anyio.to_thread.run_sync(
+                        lambda: self.node.create_agent(
+                            account_id,
+                            q.get("label") or client["client_name"],
+                            kind="oauth",
+                            client_id=client["client_id"],
+                            name=q.get("name") or None,
+                            private_access=q.get("private_access") != "no",
+                        )
+                    )
+                except NodeError as e:
+                    return HTMLResponse(_page("Choose another name", f"<p>{html.escape(e.message)}. Go back and change it.</p>"), status_code=e.status)
             else:
                 agent = await anyio.to_thread.run_sync(self.node.agent, account_id, agent_choice)
                 if agent["status"] == "revoked":
@@ -382,10 +401,15 @@ class NodeApp:
             return RedirectResponse(redirect + sep + urlencode(params), status_code=302)
         acct = self.node.account_view(account_id)
         agents = [a for a in self.node.agents(account_id) if a["status"] != "revoked"]
-        options = "".join(f'<option value="{html.escape(a["id"])}">{html.escape(a["label"])}</option>' for a in agents)
-        hidden = "".join(
-            f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v)}">' for k, v in q.items() if k not in ("csrf", "decision", "agent", "label")
+        # Signing in again should keep the same agent, so the one this client used before is already selected.
+        before = next((a["id"] for a in reversed(agents) if a["client_id"] == client["client_id"] or a["label"] == client["client_name"]), None)
+        options = "".join(
+            f'<option value="{html.escape(a["id"])}"{" selected" if a["id"] == before else ""}>{html.escape(self.node.identifier(account_id, a))}</option>'
+            for a in agents
         )
+        suggested = self.node.free_name(account_id, client["client_name"])
+        owner_id = f"@{acct['handle']}" if acct["handle"] else acct["address"]
+        hidden = "".join(f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v)}">' for k, v in q.items() if k not in CONSENT_FIELDS)
         dcr_note = "This client registered itself; check the name." if client["kind"] == "dcr" else ""
         host = urlparse(req["redirect_uri"]).netloc or urlparse(req["redirect_uri"]).scheme
         body = f"""
@@ -395,7 +419,13 @@ class NodeApp:
 Anything your rules hold waits for your approval. You can pause or revoke it any time in the console.</p>
 <form method=post>{hidden}<input type=hidden name=csrf value="{html.escape(str(s["csrf"]))}">
 <label>Connect as <select name=agent><option value=new>a new agent</option>{options}</select></label>
-<label>Name for a new agent <input name=label value="{html.escape(client["client_name"])}" maxlength=80></label>
+<p class=muted>Pick an existing agent to sign the same one in again. The choices below apply to a new agent only.</p>
+<label>Identifier: {html.escape(owner_id)}/<input name=name value="{html.escape(suggested)}" maxlength=32 pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?"></label>
+<p class=muted>Contacts use it to reach this agent. It can't be changed or reused later.</p>
+<label>Display name <input name=label value="{html.escape(client["client_name"])}" maxlength=80></label>
+<label>Does this agent have access to private information, such as your calendar, email or files?
+<select name=private_access><option value=yes selected>Yes, or not sure</option><option value=no>No</option></select></label>
+<p class=muted>With yes, free text it writes to a contact waits for your approval.</p>
 <p><button name=decision value=approve>Approve</button> <button name=decision value=deny class=secondary>Deny</button></p></form>"""
         return HTMLResponse(_page("Connect an agent", body), headers={**SECURITY_HEADERS, "content-security-policy": CONSOLE_CSP})
 
@@ -521,9 +551,19 @@ Anything your rules hold waits for your approval. You can pause or revoke it any
         page = resources.files("vowra.node.api").joinpath("console.html").read_text()
         return HTMLResponse(page, headers={**SECURITY_HEADERS, "content-security-policy": CONSOLE_CSP})
 
+    async def skill(self, request: Request) -> Response:
+        return Response(agent_ops.SKILL, media_type="text/markdown; charset=utf-8", headers=SECURITY_HEADERS)
+
     async def console_js(self, request: Request) -> Response:
         js = resources.files("vowra.node.api").joinpath("console.js").read_text()
         return Response(js, media_type="text/javascript", headers=SECURITY_HEADERS)
+
+
+def _new_agent(b: dict[str, Any]) -> dict[str, Any]:
+    private = b.get("private_access", True)
+    if not isinstance(private, bool):
+        raise NodeError("invalid_request", "private_access must be true or false")
+    return {"label": str(b.get("label") or "Agent"), "name": str(b["name"]) if b.get("name") else None, "private_access": private}
 
 
 def _done(fn: Callable[..., None], *args: Any) -> dict[str, bool]:

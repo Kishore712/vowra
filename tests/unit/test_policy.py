@@ -76,3 +76,38 @@ def test_presets_are_valid_and_differ() -> None:
     assert evaluate(restricted, rc, count=lambda *a: 0).effect == "hold"
     assert evaluate(friend, rc, count=lambda *a: 0).effect == "allow"
     assert policy.describe(policy.preset_rules("friend", "rel_1")[0])
+
+
+def test_budget_fires_on_the_running_total_not_the_single_item() -> None:
+    b = rule(effect="hold_strong", hooks=["send", "respond"], budget={"max": 100, "per": "day"})
+    rules = {"account": [rule(hooks=["send", "respond"]), b]}
+    used = {"n": 0}
+
+    def usage(r: dict, c: Context, per: str, scope: str) -> int:
+        assert (per, scope) == ("day", "relationship")
+        return used["n"]
+
+    assert evaluate(rules, ctx(size=60), usage=usage).effect == "allow"
+    used["n"] = 60
+    assert evaluate(rules, ctx(size=40), usage=usage).effect == "allow"  # exactly at the budget
+    assert evaluate(rules, ctx(size=41), usage=usage).effect == "hold_strong"  # small item, large total
+    assert evaluate(rules, ctx(size=41)).effect == "allow"  # no usage function: budgets can't be judged and don't fire
+    assert "more than 100 characters in a day with this contact" in policy.describe(b)
+
+
+def test_budget_rules_are_validated() -> None:
+    for bad in (
+        {"max": 0, "per": "day"},
+        {"max": 10, "per": "month"},
+        {"max": 10, "per": "day", "scope": "account"},
+        {"max": True, "per": "day"},
+        {"max": 10, "per": "day", "extra": 1},
+        "100",
+    ):
+        with pytest.raises(policy.RuleError):
+            rule(effect="hold", hooks=["send"], budget=bad)
+    for hooks in (["*"], ["present"], ["relationship"]):
+        with pytest.raises(policy.RuleError):
+            rule(effect="hold", hooks=hooks, budget={"max": 10, "per": "day"})
+    ok = rule(effect="hold", hooks=["receive"], budget={"max": 10, "per": "week", "scope": "conversation"})
+    assert ok["budget"]["scope"] == "conversation"

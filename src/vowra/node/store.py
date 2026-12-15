@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS items (seq INTEGER PRIMARY KEY AUTOINCREMENT, account
 CREATE INDEX IF NOT EXISTS items_rel ON items(account_id, relationship_id, direction, created);
 CREATE TABLE IF NOT EXISTS idempotency (account_id TEXT NOT NULL, agent_id TEXT NOT NULL, key TEXT NOT NULL, item_id TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY(account_id, agent_id, key));
 CREATE TABLE IF NOT EXISTS claims (account_id TEXT NOT NULL, item_id TEXT NOT NULL, agent_id TEXT NOT NULL, expires REAL NOT NULL, PRIMARY KEY(account_id, item_id));
+CREATE TABLE IF NOT EXISTS conversations (account_id TEXT NOT NULL, relationship_id TEXT NOT NULL, id TEXT NOT NULL, agent_id TEXT, PRIMARY KEY(account_id, relationship_id, id));
 CREATE TABLE IF NOT EXISTS feed (seq INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, item_id TEXT NOT NULL, event TEXT NOT NULL, agent_id TEXT, at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS feed_account ON feed(account_id, seq);
 CREATE TABLE IF NOT EXISTS cursors (agent_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL);

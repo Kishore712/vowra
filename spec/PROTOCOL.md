@@ -189,11 +189,13 @@ body     = 0x02 ‖ uint64_be(n) ‖ ChaCha20-Poly1305(key = mk_n, nonce = 0^4 �
 {
   "v": 1,
   "id": "itm_<32 hex>",
-  "type": "message | task | task_update | receipt | relationship",
+  "type": "message | task | task_update | receipt | relationship | agents",
   "relationship_id": "rel_…",
   "conversation_id": "cnv_…",
   "created_at": "<time>",
   "agent": "Alice's Muse",
+  "from": "muse",
+  "to": "claude, or null for the whole account",
   "capability": "ask",
   "parts": [ {"type": "text", "text": "…"}, {"type": "data", "data": {}} ],
   "reply_to": "itm_… or null",
@@ -210,9 +212,28 @@ body     = 0x02 ‖ uint64_be(n) ‖ ChaCha20-Poly1305(key = mk_n, nonce = 0^4 �
 | `task_update` | A state change of a task the receiver created | `task_id`, `state` ∈ {`accepted`, `input_required`, `completed`, `failed`, `cancelled`, `rejected`}, `parts` (result or question; may be empty) |
 | `receipt` | Delivery status of an item | `reply_to`, `state` ∈ {`delivered`, `not_delivered`, `read`} |
 | `relationship` | Relationship control | `state` ∈ {`paused`, `resumed`, `ended`} |
+| `agents` | The sender's agents this contact can reach; replaces the previous list | `agents`: a list of agent names |
 
 - Parts: `text` (≤ 8,000 characters), `data` (any JSON object, ≤ 64 KiB canonical), at most 20 parts.
-- `rejected` and `not_delivered` carry no reason. The reason is shown only to the owner who set the rule.
+- `rejected` and `not_delivered` carry no reason, with one exception: `"reason": "agent_unavailable"` when the item named an agent the sender can't reach. It MUST be the same whether that agent is not shared, was removed or never existed. Every other reason is shown only to the owner who set the rule.
+- A receiver MUST ignore a `task_update`, `receipt`, `reply_to` or `task_id` that names an item exchanged with a different contact.
+
+### 7.1 Agent identifiers
+
+An agent is addressed as `<account>/<name>`, where the account is an `@handle` or an address: `@kishore/claude`. A name matches `[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?`, is unique in its account, and MUST NOT be reused after the agent is removed. Contacts connect to accounts, never to single agents.
+
+`to` names the intended agent and travels only inside the encrypted item, so a relay never learns it. A node MUST send a contact its `agents` list when the relationship becomes active and whenever the list changes. Party A (the one that accepted the handshake) waits until it has received something from party B, because B's mailbox may not exist before that. A sender SHOULD NOT name an agent that isn't on the latest list.
+
+### 7.2 Fixed formats
+
+A fixed format is a single `data` part whose `format` field names it. It has exactly the fields below; nodes MUST NOT treat a part with any other field or value as a fixed format. Times are local, `YYYY-MM-DDTHH:MM` on a quarter hour. Durations are multiples of 15 minutes, up to 720.
+
+| Format | Request | Reply |
+| - | - | - |
+| `availability` | `start`, `end`, optional `duration_minutes` | `free`: at most 14 `{start, end}` periods |
+| `meeting_proposal` | `start`, `duration_minutes`, optional `place` (≤ 60 characters) | `answer`: `accept`, `counter` or `decline`; the first two also need `start` and `duration_minutes`, with optional `place` |
+
+A sender asks for an answer in one of these formats by setting `capability` to its name, with or without text. That only names the kind of request. The format an agent is given MUST come from its own node.
 
 ## 8. Node behaviour
 
@@ -232,6 +253,30 @@ Each evaluation returns `allow`, `hold` (owner approval required), `hold_strong`
 | `respond` | A local agent answers a task |
 | `relationship` | A handshake request arrives, or the owner changes a relationship |
 
+`capability` is written by the sender. A rule conditioned on it MUST NOT `allow`; it can only hold or deny. An owner can also choose which agents each contact can reach. An agent outside that choice can't see, receive from or send to the contact.
+
+**Disclosure budgets.** A rule MAY carry `budget: {max, per, scope}`: `max` characters per `hour`, `day` or `week`, counted per relationship, or per conversation when `scope` is `conversation`. Size is text characters plus the canonical JSON length of data parts. A budget applies only to the `send`, `respond` and `receive` hooks. It counts items that actually left (`send`, `respond`) or reached the owner's agents (`receive`) in the window; held, declined and blocked items don't count. The rule fires when the item being decided would take the running total past `max`. This bounds what a contact can extract by splitting a request into many small, individually allowed pieces.
+
+**Routing.** An incoming item goes to the first of these that applies: the agent in `to`; the agent that sent the item in `reply_to`; the agent handling the task in `task_id`; the agent the conversation already belongs to; otherwise the whole account. An item for one agent MUST NOT be shown to, claimed by or answered by another. If that agent isn't available to the contact, the item is rejected with `agent_unavailable`. If it is only offline, the item waits: a node MUST NOT move it to another agent unless the owner reassigns it. An item for the whole account is shown to every allowed agent, and the first to claim it handles it and the rest of the conversation.
+
+**Declarations.** A node MUST refuse an agent's `message`, `task` or `task_update` with content unless the agent declares what it shares: for each type of information its `source` and `sensitivity` (`public`, `personal`, `confidential`, `secret`), what prompted it, and whether the agent is unsure. The declaration is stored with the item for the owner and MUST NOT be sent to the contact.
+
+**Default decision.** For outgoing content a node applies the first match below, in addition to the rules above. The stricter result wins.
+
+| | Outgoing content | Result |
+| - | - | - |
+| 1 | Declaration missing or incomplete | Returned to the agent |
+| 2 | The scan finds a card number, secret key or government ID, or a secret is declared | `deny`, also for text the owner edits |
+| 3 | The agent is unsure, or declares confidential information | `hold` |
+| 4 | It uses another contact's information, or the declaration conflicts with what the node knows | `hold` |
+| 5 | The scan finds an owner's protected value, a phone number or an address | `hold` |
+| 6 | The contact is Restricted or a Service, or nothing has been sent to them before | `hold` |
+| 7 | A fixed format | `allow` |
+| 8 | Free text from an agent with access to private information | `hold` |
+| 9 | Free text from an agent without it | `allow` |
+
+A `place` the contact didn't propose, or a `capability` that isn't a fixed format's name, counts as free text. The scan uses fixed checks and can only make a decision stricter.
+
 ### 8.2 Agent operations
 
 Every binding (MCP tools, REST) offers the same operations:
@@ -244,11 +289,13 @@ Every binding (MCP tools, REST) offers the same operations:
 | `invite` | Create an invite link (if the account allows agents to) |
 | `connect` | Accept an invite link, or request a contact by handle |
 | `send` | Send a message or task |
-| `sync` | Items since this agent's cursor, each with `guidance` |
-| `claim` | Lease a received task (5 minutes) so one agent answers |
-| `reply` | Answer a claimed task (`completed` with result parts) or reply to a message |
-| `task` | `input_required`, `failed`, `cancel` (own tasks) |
+| `sync` | Items since this agent's cursor. What the contact wrote is under `from_contact`; how to answer, written by this node, is under `how_to_respond` |
+| `claim` | Lease a received message or task (5 minutes) so one agent answers |
+| `reply` | Answer a task (`completed` with result parts) or reply to a message, in text or a fixed format, with a declaration |
+| `task` | `input_required`, `failed`, `ask_owner` (hand an item to the owner), `cancel` (own tasks) |
 | `history` | Earlier items of a conversation |
+
+A reply that doesn't fit is returned with what was wrong and the correct format. After three failed attempts on an item, the node hands it to the owner.
 
 Items shown to agents MUST be framed as content from another party, and MUST NOT be placed in tool descriptions or error messages.
 

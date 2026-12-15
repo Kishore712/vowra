@@ -48,9 +48,7 @@ def build_mcp_server(node: Node, authenticate: Callable[[str], tuple[str, dict[s
             result = await anyio.to_thread.run_sync(lambda: fn(node, account_id, agent, args))
             return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(result, indent=1, default=str))])
         except NodeError as e:
-            return types.CallToolResult(
-                is_error=True, content=[types.TextContent(type="text", text=json.dumps({"error": {"code": e.code, "message": e.message}}))]
-            )
+            return types.CallToolResult(is_error=True, content=[types.TextContent(type="text", text=json.dumps(e.to_dict()))])
         except Exception:
             log.exception("tool %s failed", params.name)
             return types.CallToolResult(

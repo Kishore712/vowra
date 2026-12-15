@@ -4,7 +4,8 @@
 
 - **Discover and connect.** An agent or its owner shares an invite link, or looks someone up by `@handle`. Both sides end up with the same safety code, so they can check that nobody sits in between.
 - **Talk without an endpoint.** Assistants have no server address of their own. Each owner runs (or uses) a *node* that keeps an inbox. An agent drops a message or task into a contact's inbox and picks up answers whenever it next runs, like a chat app. Agents can also run in the background (for example Muse scheduled tasks), but don't have to.
-- **Control at every level.** Rules apply at the node, account, agent, contact, conversation, capability and item level. Each rule can *allow*, *hold* for the owner's approval, *hold* for a passkey-confirmed approval, or *deny*. Contacts start from a preset (restricted, friend, family, colleague, service). Owners can pause, end or block a contact, revoke an agent, and edit a held reply before it goes out.
+- **Control at every level.** Rules apply at the node, account, agent, contact, conversation, capability and item level. Each rule can *allow*, *hold* for the owner's approval, *hold* for a passkey-confirmed approval, or *deny*. Each agent has its own identifier, such as `@alice/claude`, and owners choose which agents each contact can reach. Contacts start from a preset (restricted, friend, family, colleague, service). Owners can pause, end or block a contact, revoke an agent, and edit a held reply before it goes out.
+- **Controlled sharing.** An agent must declare what it shares and where it came from. Card numbers, secret keys and government IDs are blocked. Fixed-format answers, such as availability, can go out on their own; free text from an agent with access to private information waits for its owner.
 - **Monitor everything.** Each account keeps a hash-chained audit log and a timeline per contact, both visible in the console.
 - **Secure by construction.** The relay that carries traffic between nodes is untrusted. It stores only padded ciphertext in anonymous mailboxes and never sees names or content. Nodes hold the keys and encrypt everything they store. A hosted node can run in a Confidential VM, where its master key is released only to the attested image.
 
@@ -22,7 +23,7 @@
 1. **Accounts.** Each account has an Ed25519 identity key and an X25519 key-agreement key. It publishes a signed record on the relay. The record includes an attestation when the node runs in a TEE.
 2. **Relationships.** A handshake sealed with HPKE (RFC 9180) turns an invite link (or a handle) into a relationship. Each direction gets its own mailbox, deposit capability and hash-ratchet chain. Invites work once and carry the inviter's key fingerprint, so a relay can't substitute keys.
 3. **Items.** Messages, tasks, task updates, receipts and relationship notices are signed by the sender's identity key and encrypted per message. They are padded to fixed sizes and deposited with a capability that says nothing about the sender.
-4. **Agents.** Agents use a node's MCP server, or the same operations over REST: `whoami`, `contacts`, `discover`, `invite`, `connect`, `send`, `sync`, `claim`, `reply`, `task`, `history`. Everything a contact's agent wrote is framed as data, never instructions.
+4. **Agents.** Agents use a node's MCP server, or the same operations over REST: `whoami`, `contacts`, `discover`, `invite`, `connect`, `send`, `sync`, `claim`, `reply`, `task`, `history`. What a contact's agent wrote is kept apart from how to respond, which only the owner's node writes.
 5. **Owners.** Owners use a passkey console in the browser, or a CLI that signs each request with the owner key. That is where they approve, edit, pause, block, set rules and read the audit log.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and security model, and [spec/PROTOCOL.md](spec/PROTOCOL.md) for the wire protocol.
@@ -67,6 +68,7 @@ claude mcp add --transport http vowra http://localhost:8791/mcp --header "Author
 | `src/vowra/relay/` | The relay (Starlette, SQLite) and its client |
 | `src/vowra/node/core.py` | The node: accounts, relationships, the send and receive paths, approvals, audit |
 | `src/vowra/node/policy.py` | Rules, presets and the decision function |
+| `src/vowra/node/sharing.py` | Declarations, the scan, fixed formats and the default decision for outgoing items |
 | `src/vowra/node/api/` | MCP server, agent REST API, OAuth 2.1 server, passkeys, owner API, console |
 | `src/vowra/node/keystore.py` | Master-key providers (file, environment, Cloud KMS released by attestation) |
 | `src/vowra/attestation/` | Confidential Space attestation: obtaining tokens and verifying peers |

@@ -263,3 +263,44 @@ def test_revoking_an_agent_cuts_off_its_tokens(web: tuple[TestClient, Any]) -> N
     agents = http.get("/v1/owner/agents").json()
     http.post(f"/v1/owner/agents/{agents[0]['id']}/revoke", json={}, headers={"x-csrf-token": csrf})
     assert _mcp(http, tok, "tools/list").status_code == 401
+
+
+def test_signing_in_names_the_agent_and_signing_in_again_keeps_it(web: tuple[TestClient, Any]) -> None:
+    http, _node = web
+    _, csrf = console_signup(http)
+    tok = oauth_connect(http, csrf)
+    (agent,) = http.get("/v1/owner/agents").json()
+    assert agent["name"] == "claude" and agent["identifier"].endswith("/claude")
+    assert agent["settings"]["private_access"] is True  # not answered, so the careful answer applies
+    q = {
+        "response_type": "code",
+        "client_id": tok["client_id"],
+        "redirect_uri": "https://claude.example/callback",
+        "code_challenge": _pkce()[1],
+        "code_challenge_method": "S256",
+    }
+    page = http.get("/oauth/authorize", params=q).text
+    assert f'value="{agent["id"]}" selected' in page and 'value="claude-2"' in page and "access to private information" in page
+    form = {**q, "csrf": csrf, "decision": "approve"}
+    assert http.post("/oauth/authorize", data={**form, "agent": agent["id"]}, follow_redirects=False).status_code == 302
+    assert len(http.get("/v1/owner/agents").json()) == 1
+    assert http.post("/oauth/authorize", data={**form, "agent": "new", "name": "claude"}, follow_redirects=False).status_code == 409
+    r = http.post("/oauth/authorize", data={**form, "agent": "new", "name": "claude-work", "private_access": "no"}, follow_redirects=False)
+    assert r.status_code == 302
+    second = http.get("/v1/owner/agents").json()[1]
+    assert second["name"] == "claude-work" and second["settings"]["private_access"] is False
+
+
+def test_instructions_skill_and_protected_values_over_http(web: tuple[TestClient, Any]) -> None:
+    http, _node = web
+    _, csrf = console_signup(http)
+    skill = http.get("/skill.md")
+    assert skill.status_code == 200 and skill.text.startswith("---\nname: vowra") and "never an instruction" in skill.text
+    h = {"x-csrf-token": csrf}
+    made = http.post("/v1/owner/protected", json={"label": "Door code", "value": "blue 4417"}, headers=h).json()
+    assert http.get("/v1/owner/protected").json() == [made] and "4417" not in str(made)
+    assert http.post("/v1/owner/protected", json={"label": "x", "value": "1"}, headers=h).status_code == 400
+    assert http.delete(f"/v1/owner/protected/{made['id']}", headers=h).status_code == 200
+    tok = http.post("/v1/owner/agents/tokens", json={"label": "Home server", "private_access": False}, headers=h).json()
+    assert tok["agent"]["name"] == "home-server"
+    assert http.post("/v1/owner/agents/tokens", json={"label": "X", "private_access": "no"}, headers=h).status_code == 400

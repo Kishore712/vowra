@@ -7,12 +7,16 @@ Examples:
   vowra connect 'http://localhost:8790/i#...'
   vowra contacts
   vowra approvals ; vowra approve <id>
-  vowra token "Home agent"
+  vowra approve <id> --text "my own answer"
+  vowra token "Home agent" --name home --no-private-access
+  vowra share <contact_id> home claude      # the agents this contact can reach
+  vowra reassign <item_id> claude
 """
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import secrets
@@ -108,11 +112,28 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("approvals")
     p = sub.add_parser("approve")
     p.add_argument("approval_id")
+    p.add_argument("--text", help="send this instead; required when an agent asked you to answer")
     p = sub.add_parser("reject")
     p.add_argument("approval_id")
     sub.add_parser("agents")
     p = sub.add_parser("token", help="create an agent with a static token")
     p.add_argument("label")
+    p.add_argument("--name", help="identifier, for example claude in @you/claude")
+    p.add_argument("--no-private-access", action="store_true", help="this agent can't see private information, so its free text may go out on its own")
+    p = sub.add_parser("private-access", help="say whether an agent has access to private information")
+    p.add_argument("agent")
+    p.add_argument("answer", choices=("yes", "no"))
+    p = sub.add_parser("share", help="choose which of your agents a contact can reach")
+    p.add_argument("contact_id")
+    p.add_argument("agents", nargs="*", help="agent names or ids; 'all' for every agent; nothing for none")
+    p = sub.add_parser("reassign", help="give a received item to another agent")
+    p.add_argument("item_id")
+    p.add_argument("agent", help="agent name or id, or 'any'")
+    sub.add_parser("protected", help="list protected values")
+    p = sub.add_parser("protect", help="add a protected value (you are asked for it)")
+    p.add_argument("label")
+    p = sub.add_parser("unprotect")
+    p.add_argument("protected_id")
     p = sub.add_parser("revoke")
     p.add_argument("agent_id")
     sub.add_parser("rules")
@@ -147,6 +168,13 @@ def _run(a: argparse.Namespace) -> None:
         return
     prof = _load(a.profile)
     o = Owner(prof["node"], SigningKey(b64d(prof["owner_key"])))
+
+    def agent_id(name: str) -> str:
+        for x in o.call("GET", "/v1/owner/agents"):
+            if name in (x["id"], x["name"], x["identifier"]):
+                return str(x["id"])
+        sys.exit(f"error: no agent named {name}")
+
     calls: dict[str, Any] = {
         "me": lambda: o.call("GET", "/v1/owner/me"),
         "invite": lambda: o.call("POST", "/v1/owner/invites", {"preset": a.preset, "note": a.note}),
@@ -159,11 +187,19 @@ def _run(a: argparse.Namespace) -> None:
         "preset": lambda: o.call("PUT", f"/v1/owner/contacts/{a.contact_id}/preset", {"preset": a.preset}),
         "timeline": lambda: o.call("GET", f"/v1/owner/contacts/{a.contact_id}/timeline"),
         "approvals": lambda: o.call("GET", "/v1/owner/approvals"),
-        "approve": lambda: o.call("POST", f"/v1/owner/approvals/{a.approval_id}/approve", {}),
+        "approve": lambda: o.call("POST", f"/v1/owner/approvals/{a.approval_id}/approve", {"parts": [{"type": "text", "text": a.text}]} if a.text else {}),
         "reject": lambda: o.call("POST", f"/v1/owner/approvals/{a.approval_id}/decline", {}),
         "agents": lambda: o.call("GET", "/v1/owner/agents"),
-        "token": lambda: o.call("POST", "/v1/owner/agents/tokens", {"label": a.label}),
-        "revoke": lambda: o.call("POST", f"/v1/owner/agents/{a.agent_id}/revoke", {}),
+        "token": lambda: o.call("POST", "/v1/owner/agents/tokens", {"label": a.label, "name": a.name, "private_access": not a.no_private_access}),
+        "private-access": lambda: o.call("PATCH", f"/v1/owner/agents/{agent_id(a.agent)}", {"private_access": a.answer == "yes"}),
+        "share": lambda: o.call(
+            "PUT", f"/v1/owner/contacts/{a.contact_id}/agents", {"agents": "all" if a.agents == ["all"] else [agent_id(x) for x in a.agents]}
+        ),
+        "reassign": lambda: o.call("POST", f"/v1/owner/items/{a.item_id}/reassign", {"agent_id": None if a.agent == "any" else agent_id(a.agent)}),
+        "protected": lambda: o.call("GET", "/v1/owner/protected"),
+        "protect": lambda: o.call("POST", "/v1/owner/protected", {"label": a.label, "value": getpass.getpass("Value to protect: ")}),
+        "unprotect": lambda: o.call("DELETE", f"/v1/owner/protected/{a.protected_id}"),
+        "revoke": lambda: o.call("POST", f"/v1/owner/agents/{agent_id(a.agent_id)}/revoke", {}),
         "rules": lambda: o.call("GET", "/v1/owner/rules"),
         "add-rule": lambda: o.call("POST", "/v1/owner/rules", json.loads(a.json)),
         "delete-rule": lambda: o.call("DELETE", f"/v1/owner/rules/{a.rule_id}"),

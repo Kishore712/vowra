@@ -26,6 +26,9 @@ EFFECTS = ("allow", "hold", "hold_strong", "deny")
 STRENGTH = {"allow": 0, "hold": 1, "hold_strong": 2, "deny": 3}
 KINDS = ("message", "task", "task_update", "receipt", "relationship")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+BUDGET_WINDOWS = ("hour", "day", "week")
+BUDGET_SCOPES = ("relationship", "conversation")
+BUDGET_HOOKS = ("send", "respond", "receive")
 
 
 class RuleError(ValueError):
@@ -43,6 +46,7 @@ class Context:
     conversation_id: str | None = None
     chars: int = 0
     parts: int = 0
+    size: int = 0  # text characters plus canonical JSON length of data parts, for budgets
     via: str | None = None  # relationship hook: invite | handle
     timezone: str = "UTC"
 
@@ -77,6 +81,7 @@ def validate_rule(rule: dict[str, Any]) -> dict[str, Any]:
         "until",
         "max_chars",
         "limit",
+        "budget",
         "note",
         "origin",
     }
@@ -97,6 +102,8 @@ def validate_rule(rule: dict[str, Any]) -> dict[str, Any]:
     caps = rule.get("capabilities", [])
     if not isinstance(caps, list) or not all(isinstance(c, str) and 0 < len(c) <= 80 for c in caps):
         raise RuleError("capabilities must be a list of names or globs")
+    if caps and rule["effect"] == "allow":
+        raise RuleError("a rule for a type of request can only hold or block it: the sender writes that label, so it can't be a reason to allow")
     scope_field = {"agent": "agent_id", "relationship": "relationship_id", "conversation": "conversation_id"}.get(level)
     if scope_field and not rule.get(scope_field):
         raise RuleError(f"{level} rules need {scope_field}")
@@ -116,6 +123,20 @@ def validate_rule(rule: dict[str, Any]) -> dict[str, Any]:
         lim = rule["limit"]
         if not isinstance(lim, dict) or not isinstance(lim.get("max"), int) or lim["max"] < 1 or lim.get("per") not in ("hour", "day"):
             raise RuleError("limit needs max (a positive integer) and per (hour|day)")
+    if "budget" in rule:
+        b = rule["budget"]
+        if (
+            not isinstance(b, dict)
+            or set(b) - {"max", "per", "scope"}
+            or not isinstance(b.get("max"), int)
+            or isinstance(b.get("max"), bool)
+            or b["max"] < 1
+            or b.get("per") not in BUDGET_WINDOWS
+            or b.get("scope", "relationship") not in BUDGET_SCOPES
+        ):
+            raise RuleError("budget needs max (a positive integer of characters), per (hour|day|week) and optional scope (relationship|conversation)")
+        if "*" in hooks or not set(hooks) <= set(BUDGET_HOOKS):
+            raise RuleError(f"budget rules need hooks from {BUDGET_HOOKS}")
     return {**rule, "hooks": hooks}
 
 
@@ -138,14 +159,18 @@ def _local(tz: str, at: datetime) -> datetime:
 
 
 CountFn = Callable[[dict[str, Any], Context, str], int]
+# usage(rule, ctx, per, scope) -> size already sent (send/respond) or delivered (receive) in the window
+UsageFn = Callable[[dict[str, Any], Context, str, str], int]
 
 
-def _matches(rule: dict[str, Any], ctx: Context, count: CountFn | None, at: datetime) -> bool:
+def _matches(rule: dict[str, Any], ctx: Context, count: CountFn | None, at: datetime, usage: UsageFn | None = None) -> bool:
     if "*" not in rule["hooks"] and ctx.hook not in rule["hooks"]:
         return False
     if rule.get("kinds") and ctx.kind not in rule["kinds"]:
         return False
     caps = rule.get("capabilities")
+    if caps and rule["effect"] == "allow":
+        return False  # the label is the sender's own claim: it may make a decision stricter, never looser
     if caps and not any(fnmatch.fnmatchcase(ctx.capability or "", c) for c in caps):
         return False
     for f in ("agent_id", "relationship_id", "conversation_id", "via"):
@@ -167,16 +192,26 @@ def _matches(rule: dict[str, Any], ctx: Context, count: CountFn | None, at: date
         lim = rule["limit"]
         if count is None or count(rule, ctx, lim["per"]) < lim["max"]:
             return False  # the rule fires once the count reaches max
+    if "budget" in rule:
+        b = rule["budget"]
+        if usage is None or usage(rule, ctx, b["per"], b.get("scope", "relationship")) + ctx.size <= b["max"]:
+            return False  # the rule fires once this item would take the running total past max
     return True
 
 
-def evaluate(rules_by_level: Mapping[str, Iterable[dict[str, Any]]], ctx: Context, count: CountFn | None = None, at: datetime | None = None) -> Decision:
+def evaluate(
+    rules_by_level: Mapping[str, Iterable[dict[str, Any]]],
+    ctx: Context,
+    count: CountFn | None = None,
+    at: datetime | None = None,
+    usage: UsageFn | None = None,
+) -> Decision:
     at = at or now()
     strongest: str | None = None
     reasons: list[dict[str, Any]] = []
     for level in LEVELS:
         for rule in rules_by_level.get(level, ()):
-            if _matches(rule, ctx, count, at):
+            if _matches(rule, ctx, count, at, usage):
                 effect = rule["effect"]
                 reasons.append({"level": level, "rule": rule.get("id", "?"), "effect": effect, "note": rule.get("note", "")})
                 if strongest is None or STRENGTH[effect] > STRENGTH[strongest]:
@@ -201,7 +236,7 @@ _COMMON = [
 PRESETS: dict[str, dict[str, Any]] = {
     "restricted": {
         "title": "Restricted",
-        "summary": "Everything they send waits for your approval; your agents' replies to them also wait for you.",
+        "summary": "Everything they send waits for your approval, and so does everything your agents send them.",
         "rules": [
             *_COMMON,
             _r("in", ["receive"], "hold", kinds=["message", "task"]),
@@ -212,7 +247,7 @@ PRESETS: dict[str, dict[str, Any]] = {
     },
     "friend": {
         "title": "Friend",
-        "summary": "Their messages and requests reach your agents; your agents may reply directly.",
+        "summary": "Their messages reach your agents. Fixed-format answers go out directly; free text waits unless the agent has no private information.",
         "rules": [
             *_COMMON,
             _r("in", ["receive"], "allow", kinds=["message", "task"]),
@@ -250,7 +285,7 @@ PRESETS: dict[str, dict[str, Any]] = {
     },
     "service": {
         "title": "Service",
-        "summary": "Their requests reach your agents; their messages and every reply your agents send wait for your approval.",
+        "summary": "Their requests reach your agents; their messages and everything your agents send them wait for your approval.",
         "rules": [
             *_COMMON,
             _r("tasks", ["receive"], "allow", kinds=["task"]),
@@ -325,4 +360,8 @@ def describe(rule: dict[str, Any]) -> str:
         extra.append(f"until {rule['until']}")
     if "max_chars" in rule:
         extra.append(f"when longer than {rule['max_chars']} characters")
+    if "budget" in rule:
+        b = rule["budget"]
+        scope = "this conversation" if b.get("scope") == "conversation" else "this contact"
+        extra.append(f"once more than {b['max']} characters in a {b['per']} with {scope}")
     return f"{when.capitalize()} {what} {effect}" + (" (" + "; ".join(extra) + ")" if extra else "") + "."

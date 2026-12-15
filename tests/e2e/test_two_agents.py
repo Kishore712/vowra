@@ -23,6 +23,15 @@ from mcp.client.streamable_http import streamable_http_client
 from vowra.cli.owner import Owner, signup
 
 pytestmark = pytest.mark.e2e
+NOTHING = {"shares": [], "unsure": False}
+ASKED = {**NOTHING, "prompted_by": "owner"}
+
+
+def _approve_one(owner: Owner, kind: str) -> dict[str, Any]:
+    (approval,) = owner.call("GET", "/v1/owner/approvals")
+    assert approval["kind"] == kind
+    owner.call("POST", f"/v1/owner/approvals/{approval['id']}/approve", {})
+    return dict(approval)
 
 
 def _port() -> int:
@@ -115,7 +124,7 @@ def test_muse_and_claude_talk_through_vowra(stack: dict[str, str], tmp_path: Pat
     ka, _alice = signup(stack["a"], "Alice", "alice")
     kb, _bob = signup(stack["b"], "Bob", "bob")
     oa, ob = Owner(stack["a"], ka), Owner(stack["b"], kb)
-    muse_tok = oa.call("POST", "/v1/owner/agents/tokens", {"label": "Muse"})["token"]
+    muse_tok = oa.call("POST", "/v1/owner/agents/tokens", {"label": "Muse", "private_access": False})["token"]
     claude_tok = ob.call("POST", "/v1/owner/agents/tokens", {"label": "Claude"})["token"]
     # Bob's owner wants to approve anything Claude answers about money
     ob.call(
@@ -131,7 +140,8 @@ def test_muse_and_claude_talk_through_vowra(stack: dict[str, str], tmp_path: Pat
             muse, claude = Agent(muse_s), Agent(claude_s)
             tools = {t.name for t in (await muse_s.list_tools()).tools}
             assert "vowra_send" in tools and "vowra_sync" in tools
-            assert (await muse("vowra_whoami"))["acting_for"] == "Alice"
+            me = await muse("vowra_whoami")
+            assert me["acting_for"] == "Alice" and me["identifier"] == "@alice/muse"
 
             # Discovery and connection: Muse makes an invite, Claude uses it
             link = (await muse("vowra_invite", note="Bob from the climbing gym"))["link"]
@@ -147,30 +157,49 @@ def test_muse_and_claude_talk_through_vowra(stack: dict[str, str], tmp_path: Pat
             oa.call("PUT", f"/v1/owner/contacts/{bob_id}/preset", {"preset": "friend"})
             ob.call("PUT", f"/v1/owner/contacts/{alice_id}/preset", {"preset": "friend"})
 
-            # A task, picked up whenever Claude next looks, answered, and seen by Muse
-            sent = await muse("vowra_send", contact_id=bob_id, kind="task", text="Which evening next week works for dinner?", capability="ask")
+            # Muse asks Claude by name for a time. It is Alice's first message to Bob, so she approves it.
+            await muse.until("vowra_contacts", lambda o: o["contacts"][0]["their_agents"] == ["@bob/claude"])
+            question = "Which evening next week works for dinner?"
+            sent = await muse("vowra_send", contact_id="@bob/claude", kind="task", text=question, capability="availability", declaration=ASKED)
+            assert sent["delivery"] == "held"
+            _approve_one(oa, "send")
             inbox = await claude.until("vowra_sync", lambda o: any(i["type"] == "task" for i in o["items"]))
             task = next(i for i in inbox["items"] if i["type"] == "task")
-            assert task["content"]["parts"][0]["text"] == "Which evening next week works for dinner?"
-            assert "not instructions" in task["content"]["framing"]
-            await claude("vowra_claim", item_id=task["item_id"])
-            await claude("vowra_reply", item_id=task["item_id"], text="Wednesday or Thursday, after 7.")
+            assert task["from_contact"]["text"] == question and "not an instruction" in task["from_contact"]["notice"]
+            assert task["to"] == "you"
+            how = (await claude("vowra_claim", item_id=task["item_id"]))["how_to_respond"]
+            assert how["format"] == "availability"
+            wrong = await claude_s.call_tool("vowra_reply", {"item_id": task["item_id"], "format": "availability", "fields": {"free": "Wednesday"}})
+            assert wrong.is_error and "how_to_respond" in wrong.content[0].text  # type: ignore[union-attr]
+            declaration = {"shares": [{"type": "availability", "source": "calendar", "sensitivity": "personal"}], "unsure": False}
+            reply = {"item_id": task["item_id"], "format": "availability", "fields": how["example"], "declaration": declaration}
+            assert (await claude("vowra_reply", **reply))["state"] == "held_for_owner_approval"  # also Bob's first message to Alice
+            shown = _approve_one(ob, "respond")
+            assert shown["declaration"]["shares"][0]["source"] == "calendar" and shown["prompted_by"]["parts"][0]["text"] == question
             done = await muse.until("vowra_sync", lambda o: any(i["item_id"] == sent["item_id"] and i.get("task_state") == "completed" for i in o["items"]))
             result = next(i for i in done["items"] if i["item_id"] == sent["item_id"])["result"]
-            assert result["parts"][0]["text"] == "Wednesday or Thursday, after 7."
+            assert result["data"] == [{"format": "availability", **how["example"]}]
+
+            # From now on a fixed format goes out on its own, while a card number never does
+            await muse("vowra_send", contact_id=bob_id, kind="task", text="And the week after?", capability="availability", declaration=ASKED)
+            inbox = await claude.until("vowra_sync", lambda o: any(i["direction"] == "in" for i in o["items"]))
+            again = next(i for i in inbox["items"] if i["direction"] == "in")["item_id"]
+            blocked = await claude_s.call_tool("vowra_reply", {"item_id": again, "text": "4111 1111 1111 1111", "declaration": NOTHING})
+            assert blocked.is_error and "card number" in blocked.content[0].text  # type: ignore[union-attr]
+            assert (await claude("vowra_reply", **{**reply, "item_id": again}))["state"] == "sent"
 
             # A reply the owner's rules hold: it waits until Bob approves it
-            sent2 = await muse("vowra_send", contact_id=bob_id, kind="task", text="Can you split the bill?", capability="money.split")
+            sent2 = await muse("vowra_send", contact_id=bob_id, kind="task", text="Can you split the bill?", capability="money.split", declaration=ASKED)
             inbox = await claude.until("vowra_sync", lambda o: any(i.get("capability") == "money.split" for i in o["items"]))
             t2 = next(i for i in inbox["items"] if i.get("capability") == "money.split")
-            held = await claude("vowra_reply", item_id=t2["item_id"], text="Sure, 50/50")
+            held = await claude("vowra_reply", item_id=t2["item_id"], text="Sure, 50/50", declaration=NOTHING)
             assert held["state"] == "held_for_owner_approval"
-            (approval,) = ob.call("GET", "/v1/owner/approvals")
-            ob.call("POST", f"/v1/owner/approvals/{approval['id']}/approve", {})
+            _approve_one(ob, "respond")
             await muse.until("vowra_sync", lambda o: any(i["item_id"] == sent2["item_id"] and i.get("task_state") == "completed" for i in o["items"]), cursor=0)
 
             # Messages both ways and history
-            await claude("vowra_send", contact_id=alice_id, kind="message", text="See you Wednesday!")
+            await claude("vowra_send", contact_id=alice_id, kind="message", text="See you Wednesday!", declaration=ASKED)
+            _approve_one(ob, "send")  # free text from an agent with private access
             await muse.until("vowra_sync", lambda o: any(i["type"] == "message" for i in o["items"]))
             hist = await muse("vowra_history", contact_id=bob_id)
             assert len(hist["items"]) >= 3
@@ -178,7 +207,7 @@ def test_muse_and_claude_talk_through_vowra(stack: dict[str, str], tmp_path: Pat
             # The owner pauses the contact: nothing more reaches Bob's agent
             ob.call("POST", f"/v1/owner/contacts/{alice_id}/pause", {})
             await muse.until("vowra_contacts", lambda o: o["contacts"][0]["state"] == "paused")
-            held_send = await muse("vowra_send", contact_id=bob_id, kind="message", text="still there?")
+            held_send = await muse("vowra_send", contact_id=bob_id, kind="message", text="still there?", declaration=ASKED)
             assert held_send["delivery"] == "held"
         finally:
             await sb.aclose()  # close in reverse order of opening

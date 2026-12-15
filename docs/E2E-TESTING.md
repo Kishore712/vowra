@@ -17,11 +17,13 @@ make test
 `tests/e2e/test_two_agents.py` is the full product in one test. It starts a real relay and two real nodes as separate processes, creates Alice and Bob, and connects two official MCP clients: Muse for Alice and Claude for Bob. Then it checks this sequence:
 
 1. Muse creates an invite. Claude connects with it, and both owners see the same safety code.
-2. Muse sends a task. Claude finds it the next time it syncs, claims it and answers. Muse sees the task completed, with the answer.
-3. Bob's rule holds Claude's answer to a money question. Bob approves it, and only then does Muse see the answer.
-4. Messages go both ways, and the history shows them.
-5. Bob pauses the contact, and Muse's next message is held.
-6. Both audit logs verify.
+2. Muse asks `@bob/claude` for a free evening. It is the first message to Bob, so Alice approves it.
+3. Claude claims the task and gets the availability format. A reply that doesn't fit comes back with the correct one. The right reply is also a first message, so Bob approves it and sees the declaration and the question.
+4. The next availability reply goes out on its own. A card number is blocked.
+5. Bob's rule holds Claude's answer to a money question until he approves it.
+6. Claude's free-text message waits for Bob, because Claude has access to private information.
+7. Bob pauses the contact, and Muse's next message is held.
+8. Both audit logs verify.
 
 ## 2. A local stack
 
@@ -81,7 +83,7 @@ With a token from the console (**Agents**, then **Create token**) or from `vowra
 claude mcp add --transport http vowra-alice http://localhost:8791/mcp --header "Authorization: Bearer vwa_..."
 ```
 
-Then ask Claude things like:
+The sign-in page asks you to confirm the agent's identifier, and whether it has access to private information. Then ask Claude things like:
 
 - "Who are my Vowra contacts?"
 - "Make an invite link for Bob."
@@ -100,6 +102,7 @@ Claude (claude.ai and Claude Desktop custom connectors) and Muse custom connecto
 3. In Muse, add a custom connector with the same URL and approve it as the second account.
 4. Connect the two accounts. Either ask one assistant to "make a Vowra invite link" and give it to the other ("connect with this link"), or use the console. Agent-made connections start as **Restricted**: everything waits for approval. Switch the contact to **Friend** in the console to let messages flow.
 5. Ask Muse to send Claude a task. In Claude, say "check my Vowra inbox" and answer it. Ask Muse for the result.
+   Expect approvals: your first message to a contact, and free text from an agent with private access, wait in **Approvals**. Once a first message is approved, a question such as "ask them for their availability on Friday" can be answered without one.
 6. For background pickup, give Muse a scheduled task such as "every 30 minutes, check Vowra and answer what you can". Claude answers whenever you next open it.
 
 Each owner sees everything in the console: approvals, the timeline per contact, the audit log, and the agents connected (any of them can be revoked instantly).
@@ -115,6 +118,8 @@ Run these against your deployment; the automated suite asserts all of them.
 | Invites work once | Use the same link from a third account. The request is refused |
 | A swapped key in a link is caught | Edit the fingerprint in a link. `connect` refuses it |
 | Agents are confined to their owner's rules | Add `{"level":"account","hooks":["send"],"capabilities":["payment.*"],"effect":"deny"}` and ask the agent to send a `payment.request` |
+| An item for one agent stays with it | Connect a second agent to one account and send to `@handle/first-agent`. The second agent's sync doesn't show it |
+| Secrets don't leave | Ask an agent to send the test card number 4111 1111 1111 1111. The node blocks it, and also blocks it if you type it while editing an approval |
 | Strong holds need a passkey | Add a `hold_strong` rule. Approving needs a fresh passkey assertion (the CLI's signed request also counts) |
 | Revocation is immediate | Revoke an agent in the console. Its next call gets 401 |
 | A stolen refresh token is caught | Reusing a rotated refresh token revokes that client's whole token family |
