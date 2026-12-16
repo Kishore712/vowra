@@ -181,6 +181,78 @@ def test_block_ends_the_relationship_for_good(pair: Pair) -> None:
         pair.nb.send(pair.bob["id"], pair.claude, contact_id=pair.b_contact, kind="message", parts=make_parts("hello?"), declaration=NOTHING)
 
 
+def _states(node, account) -> list[str]:
+    return sorted(c["state"] for c in node.owner_contacts(account["id"]))
+
+
+def test_a_blocked_contact_cannot_return_until_unblocked(pair: Pair) -> None:
+    p = pair
+    p.na.set_relationship_state(p.alice["id"], p.a_contact, "block")
+    p.net.settle()
+    p.nb.connect(p.bob["id"], link=p.na.create_invite(p.alice["id"])["link"])
+    p.net.settle()
+    assert _states(p.na, p.alice) == ["blocked"]
+    assert _states(p.nb, p.bob) == ["ended", "requested_out"], "the sender learns nothing"
+    assert any(e["type"] == "contact.request_blocked" for e in p.na.events(p.alice["id"]))
+
+    # Connecting to them from this side is refused too, so an agent can't undo its owner's block.
+    with pytest.raises(NodeError) as e:
+        p.na.connect(p.alice["id"], link=p.nb.create_invite(p.bob["id"])["link"], by="agent")
+    assert e.value.code == "blocked"
+
+    p.na.set_relationship_state(p.alice["id"], p.a_contact, "unblock")
+    (waiting,) = [c for c in p.nb.owner_contacts(p.bob["id"]) if c["state"] == "requested_out"]
+    p.nb.set_relationship_state(p.bob["id"], waiting["contact_id"], "end")
+    p.nb.connect(p.bob["id"], link=p.na.create_invite(p.alice["id"])["link"])
+    p.net.settle()
+    assert _states(p.na, p.alice) == ["active", "ended"]
+    assert _states(p.nb, p.bob) == ["active", "ended", "ended"]
+
+
+def test_unblock_only_applies_to_a_blocked_contact(pair: Pair) -> None:
+    with pytest.raises(NodeError):
+        pair.na.set_relationship_state(pair.alice["id"], pair.a_contact, "unblock")
+    pair.na.set_relationship_state(pair.alice["id"], pair.a_contact, "block")
+    pair.na.set_relationship_state(pair.alice["id"], pair.a_contact, "end")
+    assert _states(pair.na, pair.alice) == ["blocked"], "ending must not lift a block"
+
+
+def test_an_ended_contact_can_be_blocked(pair: Pair) -> None:
+    pair.na.set_relationship_state(pair.alice["id"], pair.a_contact, "end")
+    pair.na.set_relationship_state(pair.alice["id"], pair.a_contact, "block")
+    assert _states(pair.na, pair.alice) == ["blocked"]
+
+
+def test_accepting_a_cancelled_request_ends_on_both_sides(net: Net) -> None:
+    na, nb = net.node("http://a.test"), net.node("http://b.test")
+    a, b = na.create_account("A", handle="aaa"), nb.create_account("B", handle="bbb")
+    nb.connect(b["id"], handle="aaa")
+    net.settle()
+    (out,), (req,) = nb.owner_contacts(b["id"]), na.owner_contacts(a["id"])
+    nb.set_relationship_state(b["id"], out["contact_id"], "end")
+    na.accept_request(a["id"], req["contact_id"])
+    net.settle()
+    assert _states(na, a) == ["ended"] and _states(nb, b) == ["ended"]
+    nb.connect(b["id"], link=na.create_invite(a["id"])["link"])
+    net.settle()
+    assert "active" in _states(na, a) and "active" in _states(nb, b)
+
+
+@pytest.mark.parametrize("who", ["me", "them"])
+def test_ending_a_contact_clears_its_approvals(net: Net, who: str) -> None:
+    p = make_pair(net, new=True)
+    sent = p.na.send(p.alice["id"], p.muse, contact_id=p.a_contact, kind="task", parts=make_parts("Friday?"), declaration=NOTHING)
+    assert sent["delivery"] == "held" and len(p.na.approvals(p.alice["id"])) == 1
+    if who == "me":
+        p.na.set_relationship_state(p.alice["id"], p.a_contact, "block")
+    else:
+        p.nb.set_relationship_state(p.bob["id"], p.b_contact, "end")
+    net.settle()
+    assert p.na.approvals(p.alice["id"]) == []
+    (row,) = p.na.db.q("SELECT state FROM items WHERE account_id=? AND id=?", (p.alice["id"], sent["item_id"]))
+    assert row["state"] == "blocked"
+
+
 def test_invites_work_once(net: Net) -> None:
     na, nb, nc = net.node("http://a.test"), net.node("http://b.test"), net.node("http://c.test")
     a, b, c = na.create_account("A"), nb.create_account("B"), nc.create_account("C")

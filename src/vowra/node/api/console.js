@@ -123,6 +123,8 @@ async function contacts() {
         ${["active", "paused"].includes(c.state) ? `<label class="row">Rules <select data-a="preset">${presetOpts(c.preset)}</select></label>
           ${c.state === "active" ? `<button class="ghost" data-a="pause">Pause</button>` : `<button class="ghost" data-a="resume">Resume</button>`}
           <button class="ghost" data-a="timeline">Timeline</button><button class="ghost" data-a="end">End</button><button class="bad" data-a="block">Block</button>` : ""}
+        ${c.state === "requested_out" ? `<span class="muted grow">Waiting for them to accept.</span><button class="ghost" data-a="end">Cancel request</button>` : ""}
+        ${c.state === "blocked" ? `<span class="muted grow">New requests from them are dropped, even with an invite link. They aren't told.</span><button class="ghost" data-a="unblock">Unblock</button>` : ""}
       </div><p class="muted">${esc(c.my_rules_summary || "")}</p>
       ${["active", "paused"].includes(c.state) ? `<details><summary>Agents they can reach: ${esc(reach(c, mine))}</summary>
         <label><input type="checkbox" data-a="all" ${c.agents === "all" ? "checked" : ""} style="width:auto"> All my agents, including ones I add later</label>
@@ -134,7 +136,12 @@ async function contacts() {
     const run = async (f) => { try { await f(); contacts(); } catch (e) { toast(e.message); } };
     if (act("accept")) act("accept").onclick = () => run(() => api("POST", `/v1/owner/contacts/${c.contact_id}/accept`, { preset: act("preset-accept").value }));
     if (act("decline")) act("decline").onclick = () => run(() => api("POST", `/v1/owner/contacts/${c.contact_id}/decline`, {}));
-    for (const a of ["pause", "resume", "end", "block"]) if (act(a)) act(a).onclick = () => (a === "pause" || a === "resume" || confirm(`${a} ${c.name}?`)) && run(() => api("POST", `/v1/owner/contacts/${c.contact_id}/${a}`, {}));
+    const ask = {
+      end: c.state === "requested_out" ? `Cancel your request to ${c.name}?` : `End the connection with ${c.name}? You can connect again later with a new invite link.`,
+      block: `Block ${c.name}? This ends the connection and drops every new request from them, even with an invite link. To reconnect later, choose End instead, or unblock them.`,
+      unblock: `Unblock ${c.name}? They can ask to connect again. You'll need a new invite link.`,
+    };
+    for (const a of ["pause", "resume", "end", "block", "unblock"]) if (act(a)) act(a).onclick = () => (!ask[a] || confirm(ask[a])) && run(() => api("POST", `/v1/owner/contacts/${c.contact_id}/${a}`, {}));
     if (act("preset")) act("preset").onchange = () => run(() => api("PUT", `/v1/owner/contacts/${c.contact_id}/preset`, { preset: act("preset").value }));
     if (act("share")) {
       const boxes = [...d.querySelectorAll("[data-agent]")];
@@ -204,7 +211,7 @@ async function approvals() {
     d.querySelector('[data-a="ok"]').onclick = async () => {
       const go = async () => { await api("POST", `/v1/owner/approvals/${a.id}/approve`, body()); toast(answer ? "Sent" : "Approved"); approvals(); };
       try { if (a.strong && !S.strong) await stepUp(); await go(); }
-      catch (e) { if (e.code === "step_up") { try { await stepUp(); await go(); } catch (e2) { toast(e2.message); } } else toast(e.message); }
+      catch (e) { if (e.code === "step_up") { try { await stepUp(); await go(); } catch (e2) { toast(e2.message); approvals(); } } else { toast(e.message); if (["blocked", "conflict"].includes(e.code)) approvals(); } }
     };
     d.querySelector('[data-a="no"]').onclick = async () => { try { await api("POST", `/v1/owner/approvals/${a.id}/decline`, {}); approvals(); } catch (e) { toast(e.message); } };
     $("#main").appendChild(d);

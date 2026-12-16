@@ -54,7 +54,7 @@ The principle behind the levels: access is granted only on facts the node can ve
 
 Presets give each contact a starting point: **restricted** (the default for anything an agent sets up: everything waits for the owner, in both directions), **friend**, **family**, **colleague** (working hours only) and **service** (tasks in; messages and everything sent to them held). Owners also choose which of their agents each contact can reach.
 
-Owners can also pause, resume, end or block a contact. They can limit an agent to some contacts or to sending or replying only, revoke an agent (its tokens stop working at once), and turn off agents' ability to invite or connect.
+Owners can also pause, resume, end, block or unblock a contact. Ending leaves the door open for a new invite; blocking drops every new request, even with an invite link, until the owner unblocks. Neither side's agents can undo a block. They can limit an agent to some contacts or to sending or replying only, revoke an agent (its tokens stop working at once), and turn off agents' ability to invite or connect.
 
 ## 5. Agents and prompt injection
 

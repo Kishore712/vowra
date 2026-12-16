@@ -99,7 +99,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("target", help="invite link or @handle")
     p.add_argument("--preset")
     sub.add_parser("contacts")
-    for c in ("accept", "decline", "pause", "resume", "end", "block"):
+    for c in ("accept", "decline", "pause", "resume", "end", "block", "unblock"):
         p = sub.add_parser(c)
         p.add_argument("contact_id")
         if c == "accept":
@@ -207,6 +207,6 @@ def _run(a: argparse.Namespace) -> None:
         "verify": lambda: o.call("GET", "/v1/owner/events/verify"),
         "handle": lambda: o.call("PUT", "/v1/owner/me/handle", {"handle": a.handle}),
     }
-    for c in ("pause", "resume", "end", "block"):
+    for c in ("pause", "resume", "end", "block", "unblock"):
         calls[c] = lambda c=c: o.call("POST", f"/v1/owner/contacts/{a.contact_id}/{c}", {})
     print(json.dumps(calls[a.cmd](), indent=2))

@@ -739,7 +739,11 @@ class Node:
         if record["address"] == acct["address"]:
             raise NodeError("invalid_request", "that is your own account")
         for r in self.relationships(account_id):
-            if r["peer"]["address"] == record["address"] and r["state"] in ("active", "paused", "requested_out", "requested_in"):
+            if r["peer"]["address"] != record["address"]:
+                continue
+            if r["state"] == "blocked":  # also keeps an agent from undoing its owner's block
+                raise NodeError("blocked", "this contact is blocked; the owner has to unblock them first", 403)
+            if r["state"] in ("active", "paused", "requested_out", "requested_in"):
                 raise NodeError("conflict", "you are already connected or a request is pending", 409)
         my_ik, my_eph = self._ik(acct), AgreementKey()
         ts, nonce = iso(now()), secrets.token_hex(16)
@@ -911,17 +915,24 @@ class Node:
 
     def set_relationship_state(self, account_id: str, rel_id: str, action: str) -> dict[str, Any]:
         rel = self._rel(account_id, rel_id)
-        transitions = {"pause": ("active", "paused"), "resume": ("paused", "active"), "end": (None, "ended"), "block": (None, "blocked")}
+        transitions = {
+            "pause": ("active", "paused"),
+            "resume": ("paused", "active"),
+            "end": (None, "ended"),  # also cancels a request this account sent
+            "block": (None, "blocked"),
+            "unblock": ("blocked", "ended"),  # they can ask to connect again; the old keys are gone
+        }
         if action not in transitions:
-            raise NodeError("invalid_request", "action must be pause, resume, end or block")
+            raise NodeError("invalid_request", "action must be pause, resume, end, block or unblock")
         need, to = transitions[action]
         if need and rel["state"] != need:
             raise NodeError("conflict", f"contact is {rel['state']}", 409)
-        if rel["state"] in ("ended", "blocked") and action in ("end", "block"):
+        if rel["state"] == to or (rel["state"] == "blocked" and action == "end"):
             return self.contact_view(account_id, rel)
+        cancelled = rel["state"] == "requested_out" and action == "end"
         was_live = rel["state"] in ("active", "paused")
-        notice = {"pause": "paused", "resume": "resumed", "end": "ended", "block": "ended"}[action]
         if was_live:
+            notice = {"pause": "paused", "resume": "resumed", "end": "ended", "block": "ended"}[action]
             if action in ("pause", "resume"):
                 rel["paused_by_me"] = action == "pause"
             self._transmit(account_id, rel, {"type": "relationship", "state": notice, "parts": []}, agent_label="owner")
@@ -932,13 +943,30 @@ class Node:
         if to in ("ended", "blocked"):
             rel.pop("recv", None)
             rel.pop("send", None)
+            if cancelled:
+                rel["cancelled"] = True  # keep the keys: if they still accept, we need them to say it has ended
+            else:
+                rel.pop("pending", None)
         with self.db.tx():
             self._save_rel(account_id, rel)
+            if to in ("ended", "blocked"):
+                self._drop_approvals(account_id, rel_id)
             self._event(account_id, f"contact.{action}", {"contact_id": rel_id})
         if action == "resume":
             self._rerun_paused(account_id, rel_id)
         self.flush_outbox()
         return self.contact_view(account_id, rel)
+
+    def _drop_approvals(self, account_id: str, rel_id: str) -> None:
+        """Nothing can be sent to or let in from a contact that is gone, so nothing should keep asking the owner."""
+        for r in self.db.q("SELECT id, data FROM approvals WHERE account_id=? AND state='pending' AND relationship_id=?", (account_id, rel_id)):
+            ap = self.db.loads(r["data"])
+            self.db.x("UPDATE approvals SET state='done' WHERE id=?", (r["id"],))
+            if ap["kind"] in ("send", "respond"):
+                self._update_item(account_id, self._item(account_id, ap["item_id"], "out"), "blocked")
+                self._feed(account_id, ap["item_id"], f"{ap['kind']}.blocked", ap.get("agent_id"))
+            elif ap["kind"] == "receive":
+                self._update_item(account_id, self._item(account_id, ap["item_id"], "in"), "rejected")
 
     def set_preset(self, account_id: str, rel_id: str, preset: str) -> dict[str, Any]:
         if preset not in policy.PRESETS:
@@ -1502,7 +1530,9 @@ class Node:
             if r["peer"]["address"] == record["address"] and r["state"] in ("active", "paused"):
                 return  # already connected
             if r["peer"]["address"] == record["address"] and r["state"] == "blocked":
-                return  # silently dropped
+                # The sender learns nothing; the owner can see it in the audit log.
+                self._event(account_id, "contact.request_blocked", {"from": record["address"], "reason": "blocked contact"})
+                return
         via, secret, preset = "handle", b"", acct["settings"]["default_preset"]
         invite_row = None
         if msg.get("invite_id"):
@@ -1577,7 +1607,7 @@ class Node:
     def _handle_hs_accept(self, account_id: str, acct: dict[str, Any], msg: dict[str, Any], record: dict[str, Any], peer_ik: bytes) -> None:
         pending = None
         for r in self.relationships(account_id):
-            if r["state"] == "requested_out" and r["pending"]["init_hash"] == msg.get("init_hash"):
+            if (r["state"] == "requested_out" or (r["state"] == "ended" and r.get("cancelled"))) and r["pending"]["init_hash"] == msg.get("init_hash"):
                 pending = r
                 break
         if not pending:
@@ -1595,7 +1625,7 @@ class Node:
             secret=secret,
             init_hash=b64d(msg["init_hash"]),
         )
-        old_id = pending["id"]
+        old_id, cancelled = pending["id"], pending.pop("cancelled", False)
         pending["id"] = str(msg["relationship_id"])
         pending["peer"] = self._peer(record)
         self._activate(account_id, pending, root, "B")
@@ -1603,6 +1633,8 @@ class Node:
             self.db.x("DELETE FROM relationships WHERE account_id=? AND id=?", (account_id, old_id))
             self._save_rel(account_id, pending)
             self._event(account_id, "contact.connected", {"contact_id": pending["id"], "peer": record["address"]})
+        if cancelled:  # the owner withdrew the request before this answer came
+            self.set_relationship_state(account_id, pending["id"], "end")
 
     def _handle_envelope(self, account_id: str, rel_id: str, body: bytes) -> None:
         with self.db.tx():
@@ -1683,6 +1715,7 @@ class Node:
                 rel["state"] = "ended"
                 rel.pop("send", None)
                 rel.pop("recv", None)
+                self._drop_approvals(account_id, rel["id"])
             self._save_rel(account_id, rel)
             self._event(account_id, f"contact.peer_{st}", {"contact_id": rel["id"]})
 

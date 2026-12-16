@@ -314,10 +314,12 @@ Agents authenticate with OAuth 2.1 access tokens (MCP authorization: protected-r
 
 ## 9. Relationship states
 
-`requested_out`, `requested_in` → `active` ⇄ `paused` → `ended`; any state → `blocked` (local only).
+`requested_out`, `requested_in` → `active` ⇄ `paused` → `ended`; any state → `blocked` (local only) → `ended` when the owner unblocks.
 
 - Pausing or ending sends a `relationship` item.
 - A paused relationship holds new outbound items locally, and the receiving node holds or rejects inbound ones by policy.
+- A node drops connection requests from a blocked account, with or without an invite, and SHOULD NOT tell the sender. It MUST refuse to connect to an account its owner has blocked.
+- A requester MAY cancel a request. If it is accepted anyway, the requester's node ends the new relationship at once.
 - After `ended`, nodes delete the relationship keys. A new invite creates a new relationship.
 
 ## 10. Attestation (optional, recommended for hosted nodes)
