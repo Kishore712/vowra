@@ -109,6 +109,10 @@ make apply ENV=staging
 curl https://vowra-staging.example.com/healthz https://relay.vowra-staging.example.com/healthz
 ```
 
+**4.7 Optional: a proxy in front.** If people and assistants should use a different name from `domain`, put an HTTPS reverse proxy on that name and set `public_host` to it. The proxy must forward to `https://<domain>` with `Host: <domain>`. The node then announces `public_host` for the console, MCP and OAuth, while the relay keeps its own name. Some assistants refuse names that contain an IP address, such as sslip.io ones, so this matters for testing without your own domain.
+
+Passkeys and sign-ins are tied to the public name. Changing it later means new accounts and reconnecting every assistant, so choose one you expect to keep.
+
 Then follow [E2E-TESTING.md](E2E-TESTING.md), section 3, to connect Claude and Muse.
 
 ## 5. Deploying a new version

@@ -5,7 +5,7 @@ output "ip_address" {
 
 output "url" {
   description = "Public base URL."
-  value       = "https://${var.domain}"
+  value       = "https://${local.public_host}"
 }
 
 output "relay_url" {
@@ -15,7 +15,7 @@ output "relay_url" {
 
 output "mcp_url" {
   description = "MCP endpoint for assistants (OAuth sign-in, or Authorization: Bearer <agent token>)."
-  value       = "https://${var.domain}/mcp"
+  value       = "https://${local.public_host}/mcp"
 }
 
 output "instance_name" {

@@ -21,9 +21,11 @@ locals {
   data_device   = "vowra-data"
 
   relay_domain = coalesce(var.relay_domain, "relay.${var.domain}")
+  public_host  = coalesce(var.public_host, var.domain)
   cloud_init = templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {
     domain        = var.domain
     relay_domain  = local.relay_domain
+    public_host   = local.public_host
     signup        = var.signup
     vowra_image   = var.vowra_image
     caddy_image   = var.caddy_image

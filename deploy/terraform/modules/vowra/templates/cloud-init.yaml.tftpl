@@ -104,7 +104,7 @@ write_files:
         --log-driver json-file --log-opt max-size=10m --log-opt max-file=5 \
         -v /mnt/disks/vowra/node:/data \
         -e VOWRA_PORT=8791 \
-        -e VOWRA_PUBLIC_URL=https://${domain} \
+        -e VOWRA_PUBLIC_URL=https://${public_host} \
         -e VOWRA_RELAY_URL=https://${relay_domain} \
         -e VOWRA_ALLOWED_HOSTS=${domain},127.0.0.1:8791 \
         -e VOWRA_SIGNUP=${signup} \

@@ -8,6 +8,12 @@ variable "environment" { type = string }
 variable "domain" { type = string }
 variable "service_account_email" { type = string }
 
+variable "public_host" {
+  description = "Public name when a reverse proxy sits in front of var.domain. Null means var.domain."
+  type        = string
+  default     = null
+}
+
 variable "vowra_image" {
   description = "Image to run, pinned by digest: REGION-docker.pkg.dev/PROJECT/vowra/vowra@sha256:..."
   type        = string

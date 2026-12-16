@@ -104,6 +104,33 @@ run "cloud_init_runs_the_pinned_image_behind_caddy" {
   }
 }
 
+run "public_host_defaults_to_the_domain" {
+  command = plan
+
+  assert {
+    condition     = strcontains(google_compute_instance.this.metadata["user-data"], "VOWRA_PUBLIC_URL=https://vowra.example.com ") && output.mcp_url == "https://vowra.example.com/mcp"
+    error_message = "Without a proxy the node must announce its own domain."
+  }
+}
+
+run "public_host_behind_a_proxy" {
+  command = plan
+
+  variables {
+    public_host = "agents.example.net"
+  }
+
+  assert {
+    condition     = strcontains(google_compute_instance.this.metadata["user-data"], "VOWRA_PUBLIC_URL=https://agents.example.net ") && output.mcp_url == "https://agents.example.net/mcp"
+    error_message = "Behind a proxy the node must announce the proxy's name."
+  }
+
+  assert {
+    condition     = strcontains(google_compute_instance.this.metadata["user-data"], "VOWRA_ALLOWED_HOSTS=vowra.example.com,127.0.0.1:8791") && strcontains(google_compute_instance.this.metadata["user-data"], "VOWRA_RELAY_URL=https://relay.vowra.example.com")
+    error_message = "The proxy forwards with the domain as Host, and the relay keeps its name."
+  }
+}
+
 run "data_disk_is_snapshotted_daily" {
   command = plan
 

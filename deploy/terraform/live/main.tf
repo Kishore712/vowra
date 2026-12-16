@@ -6,6 +6,7 @@ module "vowra" {
   zone                    = var.zone
   environment             = var.environment
   domain                  = var.domain
+  public_host             = var.public_host
   vowra_image             = var.vowra_image
   service_account_email   = var.service_account_email
   machine_type            = var.machine_type

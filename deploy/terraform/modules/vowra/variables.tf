@@ -38,6 +38,17 @@ variable "domain" {
   }
 }
 
+variable "public_host" {
+  description = "Public DNS name people and assistants use, when it differs from var.domain because a reverse proxy sits in front. The proxy must forward to https://<domain> with Host set to <domain>. Passkeys and OAuth are tied to this name. Defaults to var.domain."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.public_host == null || can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$", var.public_host))
+    error_message = "public_host must be a lowercase DNS name such as vowra.example.com."
+  }
+}
+
 variable "vowra_image" {
   description = "Vowra container image in Artifact Registry, e.g. europe-west2-docker.pkg.dev/PROJECT/vowra/vowra@sha256:..."
   type        = string
